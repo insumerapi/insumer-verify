@@ -197,10 +197,13 @@ def test_trust_dimensions_as_an_array_are_still_scanned_for_freshness(vectors, s
 # ── bare JWT claims ──────────────────────────────────────────────────
 
 
-def test_numeric_string_exp_is_coerced(saved_jwks, no_network):
+def test_numeric_string_exp_is_not_a_numericdate(saved_jwks, no_network):
+    # Since 1.11.1 exp is read only as a JSON number (RFC 7519 NumericDate), in both packages.
     token = b64u({"alg": "ES256", "kid": "insumer-attest-v2"}) + "." + b64u({"exp": "4102444800", "results": []}) + ".AAAA"
     out = verify_attestation(token, jwks=saved_jwks)
-    assert out["checks"]["expiry"]["passed"] is True
+    assert out["valid"] is False
+    assert out["checks"]["expiry"]["passed"] is False
+    assert "Invalid exp claim" in out["checks"]["expiry"]["reason"]
 
 
 def test_exp_past_year_9999_is_still_a_time_value(saved_jwks, no_network):
@@ -209,10 +212,25 @@ def test_exp_past_year_9999_is_still_a_time_value(saved_jwks, no_network):
     assert out["checks"]["expiry"]["passed"] is True
 
 
-def test_exp_beyond_the_date_range_is_an_error_in_the_call(saved_jwks, no_network):
-    token = b64u({"alg": "ES256", "kid": "insumer-attest-v2"}) + "." + b64u({"exp": 10**16, "results": []}) + ".AAAA"
-    with pytest.raises(ValueError, match="Invalid time value"):
-        verify_attestation(token, jwks=saved_jwks)
+_BAD_TIME_CLAIMS = [("a string", "x"), ("an object", {}), ("1e20", 1e20), ("-1e20", -1e20), ("10**16", 10**16), ("10**400", 10**400)]
+
+
+@pytest.mark.parametrize("label,value", _BAD_TIME_CLAIMS, ids=[c[0] for c in _BAD_TIME_CLAIMS])
+def test_malformed_exp_is_a_failed_expiry_not_an_error(saved_jwks, no_network, label, value):
+    # Malformed input never raises (README): exp is read before the signature is checked.
+    token = b64u({"alg": "ES256", "kid": "insumer-attest-v2"}) + "." + b64u({"exp": value, "results": []}) + ".AAAA"
+    out = verify_attestation(token, jwks=saved_jwks)
+    assert out["valid"] is False
+    assert out["checks"]["expiry"]["passed"] is False
+    assert out["checks"]["expiry"]["reason"] == "Invalid exp claim: not a NumericDate (seconds) within the date range"
+
+
+@pytest.mark.parametrize("label,value", _BAD_TIME_CLAIMS, ids=[c[0] for c in _BAD_TIME_CLAIMS])
+def test_malformed_iat_is_treated_as_absent_not_an_error(saved_jwks, no_network, label, value):
+    token = b64u({"alg": "ES256", "kid": "insumer-attest-v2"}) + "." + b64u({"exp": 4102444800, "iat": value, "results": []}) + ".AAAA"
+    out = verify_attestation(token, jwks=saved_jwks)
+    assert out["valid"] is False  # the signature is forged
+    assert out["checks"]["expiry"]["passed"] is True
 
 
 def test_infinity_literal_in_a_payload_is_a_parse_error(saved_jwks, no_network):

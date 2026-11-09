@@ -379,6 +379,55 @@ console.log("\nTest 12: JWT under a kid the key set does not hold — other verd
   }
 }
 
+// Test: malformed exp / iat claims are a failed verdict, never a rejection (1.11.1).
+// exp and iat are read before the signature is checked, so anyone presenting a token
+// controls them. A value that is not a finite number naming a valid date used to reach
+// toISOString() and reject with RangeError.
+console.log("\nTest: malformed exp / iat claims never make verifyAttestation reject");
+{
+  const BAD = [["a string", "x"], ["an object", {}], ["1e20", 1e20], ["-1e20", -1e20]];
+  const forged = (claims) =>
+    base64UrlEncode(JSON.stringify({ alg: "ES256", typ: "JWT", kid: "insumer-attest-v1" })) + "." +
+    base64UrlEncode(JSON.stringify({ results: [], ...claims })) + ".";
+  const { keyPair } = await createTestJwt();
+  const restore = mockFetchForKey(keyPair.publicKey);
+  try {
+    for (const claim of ["exp", "iat"]) {
+      for (const [label, value] of BAD) {
+        let result, threw = null;
+        try {
+          result = await verifyAttestation(forged({ [claim]: value, ...(claim === "iat" ? { exp: Math.floor(Date.now() / 1000) + 600 } : {}) }), {
+            jwksUrl: "https://test.example.com/.well-known/jwks.json",
+          });
+        } catch (e) {
+          threw = e;
+        }
+        assert(threw === null && result && result.valid === false, `unsigned token, ${claim} = ${label}: resolves with valid false (${threw ? threw.name + ": " + threw.message : "no rejection"})`);
+        if (claim === "exp" && result) {
+          assert(result.checks.expiry.passed === false && /Invalid exp claim/.test(result.checks.expiry.reason), `unsigned token, exp = ${label}: expiry fails and names the exp claim`);
+        }
+      }
+    }
+    // A correctly signed token whose exp is malformed: the signature holds, expiry fails.
+    for (const [label, value] of BAD) {
+      const { jwt, keyPair: kp } = await createTestJwt({ payloadOverrides: { exp: value } });
+      const restore2 = mockFetchForKey(kp.publicKey);
+      let result, threw = null;
+      try {
+        result = await verifyAttestation(jwt, { jwksUrl: "https://test.example.com/.well-known/jwks.json" });
+      } catch (e) {
+        threw = e;
+      } finally {
+        restore2();
+      }
+      assert(threw === null && result && result.valid === false && result.checks.signature.passed === true && result.checks.expiry.passed === false,
+        `signed token, exp = ${label}: valid false, signature passes, expiry fails (${threw ? threw.name : "no rejection"})`);
+    }
+  } finally {
+    restore();
+  }
+}
+
 // ── Summary ──────────────────────────────────────────────────────
 
 console.log(`\n${passed} passed, ${failed} failed`);

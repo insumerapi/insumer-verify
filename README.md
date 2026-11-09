@@ -198,7 +198,7 @@ const result = await verifyAttestation(data, { maxAge: 120 });
 
 ```html
 <script type="module">
-  import { verifyAttestation } from "https://esm.sh/insumer-verify@1.11.0";
+  import { verifyAttestation } from "https://esm.sh/insumer-verify@1.11.1";
 
   // apiResponse = attestation from your backend
   const result = await verifyAttestation(apiResponse, {
@@ -345,7 +345,7 @@ it came and the post-quantum signature is picked up from `data.pqJwt` for you.
 | `options.mode` | `"access" \| "evidence"` | `access` (default) applies the cutoff; `evidence` never refuses for a missing post-quantum signature and only reports |
 | `options.pqActivatedAt` | `string \| Date` | The anchored key-binding block time; when set, `checks.pq.existedAtIssuance` says whether a post-quantum signature could have existed when the artifact was issued. **Reporting only: it never affects `passed` or `valid`.** To enforce the post-quantum signature, set `pqRequiredFrom` |
 
-> **Common mistake:** Pass the **full API response** (`await res.json()`), not `response.data` or `response.data.attestation`. The function expects the outer envelope `{ok, data: {attestation, sig, kid}, meta}`. Passing the inner `data` object returns `valid: false` with the signature's reason `"Invalid response: missing data object"`. Since 1.11.0 no input makes `verifyAttestation` throw: anything that is not an attestation response is a failed verdict with the parse error as its reason.
+> **Common mistake:** Pass the **full API response** (`await res.json()`), not `response.data` or `response.data.attestation`. The function expects the outer envelope `{ok, data: {attestation, sig, kid}, meta}`. Passing the inner `data` object returns `valid: false` with the signature's reason `"Invalid response: missing data object"`. Since 1.11.0 no input makes `verifyAttestation` throw: anything that is not an attestation response is a failed verdict with the parse error as its reason. Since 1.11.1 that includes a JWT whose `exp` or `iat` is not a JSON number of seconds within the date range (for example a string, an object or `1e20`): a malformed `exp` fails `checks.expiry` with the reason `Invalid exp claim`, and a malformed `iat` is treated as absent. In 1.11.0 such a token made the promise reject.
 
 Returns `Promise<VerifyResult>`:
 

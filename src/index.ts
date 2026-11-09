@@ -1083,6 +1083,14 @@ async function checkEmbeddedJwt(
   return { passed: true, pq };
 }
 
+// A JWT NumericDate claim (seconds since the epoch) as an ISO string, or undefined when the
+// value is not a finite number or names no valid date. Never throws.
+function numericDateToIso(value: unknown): string | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const d = new Date(value * 1000);
+  return isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
 async function verifyJwt(
   token: string,
   options?: VerifyOptions
@@ -1116,19 +1124,22 @@ async function verifyJwt(
   // Extract attestation data from JWT claims
   const results = (p.results || []) as AttestationResult[];
 
-  // JWT exp → expiresAt ISO string
-  const expUnix = p.exp as number | undefined;
-  const expiresAt = expUnix ? new Date(expUnix * 1000).toISOString() : "";
-
-  const iatUnix = p.iat as number | undefined;
-  const attestedAt = iatUnix ? new Date(iatUnix * 1000).toISOString() : undefined;
+  // JWT exp / iat → ISO strings. Both are read before the signature is checked, so they are
+  // whatever the presenter wrote: only a finite number naming a valid date is converted. A
+  // malformed exp fails the expiry verdict; a malformed iat is treated as absent.
+  const expProblem =
+    p.exp && numericDateToIso(p.exp) === undefined
+      ? "Invalid exp claim: not a NumericDate (seconds) within the date range"
+      : undefined;
+  const expiresAt = (p.exp ? numericDateToIso(p.exp) : undefined) ?? "";
+  const attestedAt = p.iat ? numericDateToIso(p.iat) : undefined;
 
   const skewMs = clockSkewMs(options);
   const [signature, conditionHashes, freshness, expiry, pq] = await Promise.all([
     guardedCheck(() => (keyProblem ? failedCheck(keyProblem) : checkJwtSignature(jwt, keyJwk)), failedCheck),
     guardedCheck(() => checkConditionHashes(results, kid), failedCheck),
     guardedCheck(() => checkFreshness(results, options?.maxAge, skewMs), failedCheck),
-    guardedCheck(() => checkExpiry(expiresAt, skewMs), failedCheck),
+    guardedCheck(() => (expProblem ? failedCheck(expProblem) : checkExpiry(expiresAt, skewMs)), failedCheck),
     guardedCheck(() => checkPqJwt(options?.pqJwt, jwt, options, attestedAt), failedPqCheck),
   ]);
 

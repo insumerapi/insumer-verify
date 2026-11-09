@@ -18,7 +18,6 @@ from ._jsjson import (
     first_claim_difference,
     js_falsy,
     js_stringify,
-    js_to_number,
     js_to_string,
     v1_condition_canonical,
 )
@@ -558,10 +557,16 @@ def _results_sequence(value: Any) -> List[Any]:
     return []
 
 
-def _seconds_to_ms(value: Any, claim: str) -> int:
-    ms = js_to_number(value) * 1000
+def _seconds_to_ms(value: Any) -> Optional[int]:
+    """A JWT NumericDate claim (seconds) as milliseconds, or ``None`` when it is not a finite number naming a valid date. Never raises."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        ms = float(value) * 1000
+    except OverflowError:
+        return None
     if math.isnan(ms) or math.isinf(ms) or abs(ms) > MAX_TIME_MS:
-        raise ValueError(f"Invalid time value in JWT claim {claim}")
+        return None
     return int(ms)
 
 
@@ -630,16 +635,23 @@ def _verify_jwt(token: str, options: Dict[str, Any]) -> Dict[str, Any]:
     # A kid that selects no key is the signature verdict's failure, not everyone's.
     key_jwk, key_problem = _keys.select_jwks_key(options, kid)
     results = _results_sequence(p.get("results"))
-    # exp and iat are seconds; the reference turns them into a Date, so the same
-    # coercion applies: a numeric string counts, a value that is not a time value
-    # is an error in the call itself (RangeError there, ValueError here).
-    expires_at: Any = "" if js_falsy(p.get("exp")) else _seconds_to_ms(p.get("exp"), "exp")
-    attested_at: Any = None if js_falsy(p.get("iat")) else _seconds_to_ms(p.get("iat"), "iat")
+    # exp and iat are seconds, read before the signature is checked, so they are
+    # whatever the presenter wrote: only a finite number naming a valid date is
+    # converted. A malformed exp fails the expiry verdict; a malformed iat is
+    # treated as absent. Same rule and reason as the reference.
+    exp_ms = None if js_falsy(p.get("exp")) else _seconds_to_ms(p.get("exp"))
+    exp_problem = (
+        "Invalid exp claim: not a NumericDate (seconds) within the date range"
+        if not js_falsy(p.get("exp")) and exp_ms is None
+        else None
+    )
+    expires_at: Any = "" if exp_ms is None else exp_ms
+    attested_at: Any = None if js_falsy(p.get("iat")) else _seconds_to_ms(p.get("iat"))
     skew_ms = _clock_skew_ms(options)
     signature = _guarded(lambda: _failed(key_problem) if key_problem else _check_jwt_signature(jwt, key_jwk), _failed)
     condition_hashes = _guarded(lambda: _check_condition_hashes(results, kid), _failed)
     freshness = _guarded(lambda: _check_freshness(results, options.get("max_age"), skew_ms), _failed)
-    expiry = _guarded(lambda: _check_expiry(expires_at, skew_ms), _failed)
+    expiry = _guarded(lambda: _failed(exp_problem) if exp_problem else _check_expiry(expires_at, skew_ms), _failed)
     pq = _guarded(lambda: _check_pq_jwt(options.get("pq_jwt"), jwt, options, attested_at), _failed_pq)
     valid = all(c["passed"] for c in (signature, condition_hashes, freshness, expiry, pq))
     return {"valid": valid, "checks": {"signature": signature, "conditionHashes": condition_hashes, "counts": _jwt_no_counts(), "freshness": freshness, "expiry": expiry, "pq": pq}}

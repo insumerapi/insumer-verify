@@ -57,7 +57,7 @@ if result["valid"] and res["data"]["attestation"]["pass"]:
 
 Pass the **full API response**, not `res["data"]` or the attestation object. The verifier reads the signature, `kid` and post-quantum fields beside the attestation.
 
-`valid` is true only when every check passed. Each check reports on its own under `result["checks"]`, so a failing artifact still tells you exactly what failed. `counts` (since 1.11.0) recounts the unsigned `passCount` and `failCount` from the signed results. Input that is not an attestation response never raises: it returns `valid: False` with the parse error as the signature's reason. An example:
+`valid` is true only when every check passed. Each check reports on its own under `result["checks"]`, so a failing artifact still tells you exactly what failed. `counts` (since 1.11.0) recounts the unsigned `passCount` and `failCount` from the signed results. Input that is not an attestation response never raises: it returns `valid: False` with the parse error as the signature's reason. Since 1.11.1 that includes a JWT whose `exp` or `iat` is not a JSON number of seconds within the date range (for example a string, an object or `1e20`): a malformed `exp` fails `checks["expiry"]` with the reason `Invalid exp claim`, and a malformed `iat` is treated as absent. In 1.11.0 such a token raised `ValueError`. An example:
 
 ```python
 {
