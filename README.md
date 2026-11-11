@@ -198,7 +198,7 @@ const result = await verifyAttestation(data, { maxAge: 120 });
 
 ```html
 <script type="module">
-  import { verifyAttestation } from "https://esm.sh/insumer-verify@1.11.1";
+  import { verifyAttestation } from "https://esm.sh/insumer-verify@1.11.2";
 
   // apiResponse = attestation from your backend
   const result = await verifyAttestation(apiResponse, {

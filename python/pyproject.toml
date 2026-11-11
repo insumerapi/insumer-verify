@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "insumer-verify"
-version = "1.11.1"
-description = "Verifier for InsumerAPI condition-based access attestations and wallet trust profiles. ECDSA P-256 signatures, condition hashes, block freshness, expiry, and the ML-DSA-65 post-quantum companion."
+version = "1.11.2"
+description = "Verifier for InsumerAPI condition-based access attestations and wallet trust profiles. ECDSA P-256 and ML-DSA-65 signatures, condition hashes, block freshness, expiry."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
