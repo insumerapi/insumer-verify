@@ -42,6 +42,13 @@ from ._time import MAX_TIME_MS, now_ms, parse_time_ms
 #: (spec Section 9.4 RECOMMENDS 60). Overridden per call by ``clock_skew``.
 DEFAULT_CLOCK_SKEW_SECONDS = 60
 
+# The default post-quantum cutoff (spec Section 12, Check 6): InsumerAPI began signing every
+# attestation and trust profile with ML-DSA-65 on this date. In "access"
+# mode an artifact without a verified post-quantum signature fails ``valid`` once this date
+# has passed by the verifier's own clock. Pass ``pq_required_from`` to choose another date,
+# or ``pq_required_from=None`` to opt out.
+DEFAULT_PQ_REQUIRED_FROM = "2026-09-01T00:00:00Z"
+
 #: Grace on the expiresAt-to-attestedAt binding (spec Check 4), in
 #: milliseconds. An honest expiresAt is exactly attestedAt plus the issuance
 #: window; this absorbs rounding at that boundary. It is a verifier tolerance
@@ -75,13 +82,16 @@ def _options(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     A caller's policy is checked up front rather than coerced: a key set that is
     not an object, a numeric option that is not a number, or a cutoff date that
     cannot be read is a ``TypeError``/``ValueError`` here, never a silently
-    weaker verification. A cutoff that JavaScript would treat as unset (``0``,
-    ``""``, ``False``, ``None``) is unset here too.
+    weaker verification. ``pq_required_from=None`` opts out of the post-quantum
+    requirement, as ``pqRequiredFrom: null`` does in JavaScript. Any other falsy
+    cutoff (``0``, ``""``, ``False``) is treated as unset, so the default cutoff
+    applies; JavaScript reaches the same verdict, since it reads those as dates
+    that have passed.
     """
     unknown = set(kwargs) - _OPTION_KEYS
     if unknown:
         raise TypeError(f"unknown option(s): {', '.join(sorted(unknown))}")
-    opts = {k: v for k, v in kwargs.items() if v is not None}
+    opts = {k: v for k, v in kwargs.items() if v is not None or k == "pq_required_from"}
     if "jwks" in opts and not isinstance(opts["jwks"], dict):
         raise TypeError("jwks must be a dict holding a keys array (the parsed JWKS document)")
     for name in ("jwks_url", "pq_jwt", "mode"):
@@ -92,6 +102,8 @@ def _options(kwargs: Dict[str, Any]) -> Dict[str, Any]:
             raise TypeError(f"{name} must be a number of seconds")
     for name in ("pq_required_from", "pq_activated_at"):
         if name in opts:
+            if name == "pq_required_from" and opts[name] is None:
+                continue  # explicit opt-out of the post-quantum requirement
             if js_falsy(opts[name]):
                 del opts[name]
             elif parse_time_ms(opts[name]) is None:
@@ -150,13 +162,16 @@ def _pq_policy(status: str, options: Dict[str, Any], attested_at: Any) -> Dict[s
         return {"passed": False, "existedAtIssuance": existed}
     if status == "verified":
         return {"passed": True, "existedAtIssuance": existed}
-    # absent / unverifiable: required only in access mode once the verifier's own date has passed
+    # absent / unverifiable: required in access mode once the cutoff has passed by the verifier's
+    # own clock. The cutoff defaults to DEFAULT_PQ_REQUIRED_FROM; only an explicit None opts out.
     mode = options.get("mode", "access")
-    required_from = options.get("pq_required_from")
-    if mode == "evidence" or required_from is None:
+    if mode == "evidence":
         return {"passed": True, "existedAtIssuance": existed}
-    from_ms = parse_time_ms(required_from)
-    required = from_ms is not None and now_ms() >= from_ms
+    if "pq_required_from" in options and options["pq_required_from"] is None:
+        return {"passed": True, "existedAtIssuance": existed}
+    from_ms = parse_time_ms(_pq_cutoff(options))
+    # A cutoff this verifier cannot read fails closed: it is treated as already passed.
+    required = from_ms is None or now_ms() >= from_ms
     return {"passed": not required, "existedAtIssuance": existed}
 
 
@@ -172,10 +187,28 @@ def _pq_result(status: str, options: Dict[str, Any], attested_at: Any, kid: Any 
     return out
 
 
-def _absent_reason(options: Dict[str, Any], passed: bool, default: str) -> str:
+def _pq_cutoff(options: Dict[str, Any]) -> Any:
+    """The cutoff in force: the caller's own date, or the default when none was given."""
+    if "pq_required_from" in options:
+        return options["pq_required_from"]
+    return DEFAULT_PQ_REQUIRED_FROM
+
+
+def _pq_cutoff_label(options: Dict[str, Any]) -> str:
+    v = _pq_cutoff(options)
+    if isinstance(v, str):
+        return v
+    ms = parse_time_ms(v)
+    if ms is None:
+        return str(v)
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(ms / 1000, tz=_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(ms) % 1000:03d}Z"
+
+
+def _absent_reason(options: Dict[str, Any], passed: bool, default: str, suffix: str = "") -> str:
     if passed:
         return default
-    return f"Post-quantum companion required from {options.get('pq_required_from')} and absent"
+    return f"Post-quantum signature required from {_pq_cutoff_label(options)} and absent{suffix}"
 
 
 def _check_pq_signature(
@@ -191,7 +224,7 @@ def _check_pq_signature(
     # on the companion's behalf.
     if not pq_sig:
         pol = _pq_policy("absent", options, attested_at)
-        return _pq_result("absent", options, attested_at, reason=_absent_reason(options, pol["passed"], "No post-quantum companion on this response"))
+        return _pq_result("absent", options, attested_at, reason=_absent_reason(options, pol["passed"], "No post-quantum signature on this response"))
     if not pq_kid:
         return _pq_result("unverifiable", options, attested_at, reason="pqSig present without pqKid")
     expected_pq_kid = "insumer-trust-pq1" if domain == PQ_TRUST_DOMAIN else "insumer-attest-pq1"
@@ -212,14 +245,14 @@ def _check_pq_signature(
         return _pq_result("refuted", options, attested_at, kid=pq_kid, reason=f"Post-quantum verification error: {e}")
     if ok:
         return _pq_result("verified", options, attested_at, kid=pq_kid)
-    return _pq_result("refuted", options, attested_at, kid=pq_kid, reason="Post-quantum companion does not verify (tampered payload or wrong key)")
+    return _pq_result("refuted", options, attested_at, kid=pq_kid, reason="Post-quantum signature does not verify (tampered payload or wrong key)")
 
 
 def _unknown_classical_kid_pq(kid: Any, pq_sig: Optional[str], pq_kid: Optional[str], options: Dict[str, Any], at: Any) -> Optional[Check]:
-    """A companion under a classical kid this verifier has never met is unverifiable.
+    """A post-quantum signature under a classical kid this verifier has never met is unverifiable.
 
-    The companion signs the exact classical preimage the classical kid selects.
-    A kid this verifier does not know selects no preimage, so the companion
+    The post-quantum signature signs the exact classical preimage the classical kid selects.
+    A kid this verifier does not know selects no preimage, so the post-quantum signature
     cannot be evaluated; substituting another era's preimage could only produce
     a false "refuted". A KNOWN kid that names the other artifact type is a
     relabelled artifact, not a rotation, and keeps its refuted verdict.
@@ -229,7 +262,7 @@ def _unknown_classical_kid_pq(kid: Any, pq_sig: Optional[str], pq_kid: Optional[
     if isinstance(kid, str) and kid in KNOWN_CLASSICAL_KIDS:
         return None
     shown = "(absent)" if kid is None else f'"{js_to_string(kid)}"'
-    return _pq_result("unverifiable", options, at, kid=pq_kid, reason=f"Classical kid {shown} is unknown to this verifier, so the preimage the companion signs cannot be reconstructed")
+    return _pq_result("unverifiable", options, at, kid=pq_kid, reason=f"Classical kid {shown} is unknown to this verifier, so the preimage the post-quantum signature signs cannot be reconstructed")
 
 
 # ── JWT parsing ──────────────────────────────────────────────────────
@@ -274,13 +307,13 @@ def _check_pq_jwt(pq_jwt: Optional[str], classical: Optional[_Jwt], options: Dic
     """pqJwt: compact JWS, alg ML-DSA-65, same claims as the ES256 JWT.
 
     Verified over its own header.payload bytes, then bound to the classical JWT
-    by the full claim set, so the companion vouches for every claim a relying
+    by the full claim set, so the post-quantum JWT vouches for every claim a relying
     party reads from the ES256 JWT and cannot be transplanted from another
     artifact.
     """
     if not pq_jwt:
         pol = _pq_policy("absent", options, attested_at)
-        return _pq_result("absent", options, attested_at, reason=_absent_reason(options, pol["passed"], "No pqJwt was supplied to this call; pass pq_jwt (a bare token string cannot carry its companion)"))
+        return _pq_result("absent", options, attested_at, reason=_absent_reason(options, pol["passed"], "No pqJwt was supplied to this call; pass pq_jwt (a bare token string cannot carry its post-quantum signature)", ": no pqJwt was supplied to this call; pass pq_jwt (a bare token string cannot carry its post-quantum signature)"))
     try:
         parts = _parse_jwt(pq_jwt)
     except Exception as e:  # noqa: BLE001
@@ -289,7 +322,7 @@ def _check_pq_jwt(pq_jwt: Optional[str], classical: Optional[_Jwt], options: Dic
     if parts.header.get("alg") != "ML-DSA-65" or js_falsy(pq_kid):
         return _pq_result("refuted", options, attested_at, kid=pq_kid, reason=f"pqJwt header must carry alg ML-DSA-65 and a kid (got alg {js_to_string(parts.header.get('alg'))})")
     if isinstance(pq_kid, str) and pq_kid in KNOWN_PQ_KIDS and pq_kid != "insumer-attest-pq1":
-        return _pq_result("unverifiable", options, attested_at, kid=pq_kid, reason=f'pqJwt kid "{pq_kid}" does not name an attestation companion (expected insumer-attest-pq1)')
+        return _pq_result("unverifiable", options, attested_at, kid=pq_kid, reason=f'pqJwt kid "{pq_kid}" is not the attestation post-quantum key (expected insumer-attest-pq1)')
     ml_dsa = _keys.load_ml_dsa()
     if ml_dsa is None:
         return _pq_result("unverifiable", options, attested_at, kid=pq_kid, reason=PQ_UNAVAILABLE_REASON)
@@ -667,7 +700,7 @@ def verify_attestation(response: Any, **options: Any) -> Dict[str, Any]:
     wire) or a JWT string from ``format: "jwt"``. Both report the same
     independent verdicts under ``checks``: ``signature``, ``conditionHashes``,
     ``counts`` (the unsigned passCount / failCount recounted against the signed
-    results; not applicable to a JWT), ``freshness``, ``expiry`` and ``pq`` (the post-quantum companion, with a
+    results; not applicable to a JWT), ``freshness``, ``expiry`` and ``pq`` (the post-quantum signature, with a
     ``status`` of ``verified``, ``refuted``, ``absent`` or ``unverifiable``).
     A response object carrying ``data.jwt`` beside ``data.attestation`` also
     reports ``checks.jwt``. ``valid`` is true only when every check passed.
@@ -675,7 +708,7 @@ def verify_attestation(response: Any, **options: Any) -> Dict[str, Any]:
     Options (all keyword-only): ``max_age`` (seconds), ``clock_skew`` (seconds,
     default 60), ``jwks_url``, ``jwks`` (a saved key set; nothing is fetched),
     ``mode`` (``"access"`` or ``"evidence"``), ``pq_required_from``,
-    ``pq_activated_at`` and ``pq_jwt`` (the companion for a bare JWT string).
+    ``pq_activated_at`` and ``pq_jwt`` (the post-quantum JWT for a bare JWT string).
 
     Malformed input never raises: an object that is not an attestation response
     (for example the inner ``data`` object instead of the envelope) returns

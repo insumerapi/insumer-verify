@@ -12,7 +12,9 @@
  * implementation. This file IS a conforming verifier.
  *
  * Implements the four core verification checks from the State Attestation Spec
- * (Section 12; Checks 5 and 6 are optional):
+ * (Section 12; Check 5 is optional; Check 6, the post-quantum signature, is
+ * recommended for a live access decision and is not implemented in this file:
+ * use the insumer-verify package for it):
  *   1. Signature — ECDSA P-256; the preimage depends on the response kid:
  *        kid "insumer-attest-v2" (every key minted today):
  *          "insumer.attestation.v2\n" + canonical JSON (recursive sorted

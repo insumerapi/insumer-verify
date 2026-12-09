@@ -13,14 +13,15 @@
  *
  *   POST /api/premium       (preferred, simplest) the server calls /v1/attest itself
  *                           for the session's proven wallet, then verifies the answer.
- *   POST /api/premium-jwt   the client sends a `format: "jwt"` token it obtained. The
+ *   POST /api/premium-jwt   the client sends the `jwt` and `pqJwt` of a `format: "jwt"`
+ *                           response it obtained. The
  *                           server also checks `sub` against the proven wallet and
  *                           accepts each token id (`jti`) once until it expires.
  *
  * Usage:  INSUMER_API_KEY=insr_live_... DEMO_WALLET=0x... node examples/express-gate.mjs
  * Then:   curl -X POST http://localhost:3000/api/premium
  *         curl -X POST http://localhost:3000/api/premium-jwt \
- *              -H "Content-Type: application/json" -d '{"token": "<jwt>"}'
+ *              -H "Content-Type: application/json" -d '{"token": "<jwt>", "pqToken": "<pqJwt>"}'
  *
  * Requires express, which is not a dependency of this package:
  *   npm install express insumer-verify
@@ -129,11 +130,16 @@ app.post("/api/premium-jwt", async (req, res) => {
   const wallet = provenWallet(req);
   if (!wallet) return res.status(401).json({ error: "Sign in with your wallet first" });
 
+  // Both tokens of the format "jwt" response: the ES256 `jwt` and its post-quantum `pqJwt`.
+  // Since insumer-verify 2.0.0 a live access decision requires the post-quantum signature.
   const token = req.body?.token;
-  if (typeof token !== "string") return res.status(400).json({ error: "Send { token: <jwt> }" });
+  const pqToken = req.body?.pqToken;
+  if (typeof token !== "string" || typeof pqToken !== "string") {
+    return res.status(400).json({ error: "Send { token: <jwt>, pqToken: <pqJwt> }" });
+  }
 
   try {
-    const result = await verifyAttestation(token, { jwks: await getJwks(), maxAge: 120 });
+    const result = await verifyAttestation(token, { jwks: await getJwks(), maxAge: 120, pqJwt: pqToken });
     if (!result.valid) return res.status(403).json({ error: "Verification failed", checks: result.checks });
 
     // Signature verified above, so the claims can be read.

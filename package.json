@@ -1,7 +1,7 @@
 {
   "name": "insumer-verify",
-  "version": "1.11.2",
-  "description": "Client-side verifier for InsumerAPI condition-based access attestations and wallet trust profiles. ECDSA P-256 and ML-DSA-65 signatures, condition hashes, block freshness, expiry. Zero dependencies.",
+  "version": "2.0.0",
+  "description": "Client-side verifier for InsumerAPI condition-based access attestations and wallet trust profiles. ECDSA P-256 and ML-DSA-65 signatures (the post-quantum signature is required by default for live access), condition hashes, block freshness, expiry.",
   "type": "module",
   "main": "build/index.js",
   "types": "build/index.d.ts",
@@ -33,7 +33,9 @@
     "web-crypto",
     "ai-agents",
     "token-gating",
-    "agent-trust"
+    "agent-trust",
+    "ml-dsa",
+    "post-quantum"
   ],
   "author": "Douglas Borthwick",
   "license": "MIT",
@@ -46,19 +48,13 @@
   },
   "homepage": "https://insumermodel.com/developers/",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.19.0"
   },
-  "devDependencies": {
-    "@noble/post-quantum": "^0.7.1",
-    "@types/node": "^22.0.0",
-    "typescript": "^5.7.0"
-  },
-  "peerDependencies": {
+  "dependencies": {
     "@noble/post-quantum": "^0.7.1"
   },
-  "peerDependenciesMeta": {
-    "@noble/post-quantum": {
-      "optional": true
-    }
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
   }
 }

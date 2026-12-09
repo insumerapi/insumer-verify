@@ -6,14 +6,15 @@
  * both, with the AKP entries appended LAST as the API does.
  *
  * Proves, for BOTH signing eras (v1 bare-JSON and v2 domain-tagged canonical JSON):
- *   verified / refuted (tamper) / absent / unverifiable (unknown pqKid) statuses; that `valid`
- *   is unaffected by an absent companion until the verifier's own pqRequiredFrom date; that
+ *   verified / refuted (tamper) / absent / unverifiable (unknown pqKid) statuses; that in access
+ *   mode an absent or unverifiable post-quantum signature fails `valid` under the default cutoff
+ *   (2.0.0) and under the caller's own date once passed, and that pqRequiredFrom null opts out; that
  *   "evidence" mode never refuses and reports existedAtIssuance; and the JWT path with pqJwt,
  *   including the claim-binding to the ES256 JWT.
  *
  * Run: node test-pq.mjs
  */
-import { verifyAttestation } from "./build/index.js";
+import { verifyAttestation, DEFAULT_PQ_REQUIRED_FROM } from "./build/index.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 const subtle = globalThis.crypto.subtle;
@@ -85,10 +86,14 @@ for (const era of ["v1", "v2"]) {
   assert(r.checks.pq.status === "refuted" && r.valid === false, `${era}: companion under the wrong key -> refuted`);
 
   r = await verifyAttestation(await makeResponse(era, { withPq: false }), { jwksUrl: JWKS_URL });
-  assert(r.checks.pq.status === "absent" && r.checks.pq.passed && r.valid === true, `${era}: absent companion is reported and does not affect valid (no policy date)`);
+  assert(r.checks.pq.status === "absent" && r.checks.pq.passed === false && r.valid === false && r.checks.pq.reason.includes(DEFAULT_PQ_REQUIRED_FROM), `${era}: absent post-quantum signature fails valid under the default cutoff, and the reason names it`);
+  r = await verifyAttestation(await makeResponse(era, { withPq: false }), { jwksUrl: JWKS_URL, pqRequiredFrom: null });
+  assert(r.checks.pq.status === "absent" && r.checks.pq.passed && r.valid === true, `${era}: pqRequiredFrom null opts out: absent is reported and does not affect valid`);
 
   r = await verifyAttestation(await makeResponse(era, { pqKid: "insumer-attest-pq9" }), { jwksUrl: JWKS_URL });
-  assert(r.checks.pq.status === "unverifiable" && /no key matching pqKid/.test(r.checks.pq.reason) && r.valid === true, `${era}: unknown pqKid -> unverifiable (could not check), not a pass and not a refute`);
+  assert(r.checks.pq.status === "unverifiable" && /no key matching pqKid/.test(r.checks.pq.reason) && r.valid === false, `${era}: unknown pqKid -> unverifiable (could not check), not a refute, and fails under the default cutoff`);
+  r = await verifyAttestation(await makeResponse(era, { pqKid: "insumer-attest-pq9" }), { jwksUrl: JWKS_URL, pqRequiredFrom: null });
+  assert(r.checks.pq.status === "unverifiable" && r.valid === true, `${era}: unknown pqKid with pqRequiredFrom null -> reported, valid`);
 
   r = await verifyAttestation(await makeResponse(era, { withPq: false }), { jwksUrl: JWKS_URL, pqRequiredFrom: "2020-01-01T00:00:00Z" });
   assert(r.checks.pq.status === "absent" && r.checks.pq.passed === false && r.valid === false, `${era}: access mode past the verifier's date -> absent companion fails valid`);
@@ -131,7 +136,9 @@ for (const era of ["v1", "v2"]) {
   r = await verifyAttestation({ ok: true, data: { jwt, pqJwt } }, { jwksUrl: JWKS_URL });
   assert(r.valid && r.checks.pq.status === "verified", `${era} JWT-format envelope object {data.jwt, data.pqJwt} -> verified`);
   r = await verifyAttestation(jwt, { jwksUrl: JWKS_URL });
-  assert(r.valid && r.checks.pq.status === "absent", `${era} JWT without companion -> absent, still valid`);
+  assert(!r.valid && r.checks.pq.status === "absent", `${era} JWT without its post-quantum token -> absent, fails under the default cutoff`);
+  r = await verifyAttestation(jwt, { jwksUrl: JWKS_URL, pqRequiredFrom: null });
+  assert(r.valid && r.checks.pq.status === "absent", `${era} JWT without its post-quantum token, pqRequiredFrom null -> absent, valid`);
   r = await verifyAttestation(jwt, { jwksUrl: JWKS_URL, pqJwt: transplanted });
   assert(r.checks.pq.status === "refuted" && r.valid === false && /jti/.test(r.checks.pq.reason), `${era} companion from ANOTHER artifact (valid signature, different jti) -> refuted`);
   r = await verifyAttestation(jwt, { jwksUrl: JWKS_URL, pqJwt: pqJwt.slice(0, -4) + "AAAA" });
@@ -218,7 +225,9 @@ for (const era of ["v1", "v2"]) {
   assert(r.valid === false && r.checks.jwt.pq.status === "refuted", `${era} companion token whose claims differ from data.jwt -> checks.jwt.pq refuted`);
   t = clone(resp); delete t.data.pqJwt;
   r = await verifyAttestation(t, { jwksUrl: JWKS_URL });
-  assert(r.valid === true && r.checks.jwt.pq.status === "absent", `${era} data.jwt with no companion token -> verified classically, companion absent, still valid`);
+  assert(r.valid === false && r.checks.jwt.pq.status === "absent", `${era} data.jwt with no post-quantum token -> absent, fails under the default cutoff`);
+  r = await verifyAttestation(t, { jwksUrl: JWKS_URL, pqRequiredFrom: null });
+  assert(r.valid === true && r.checks.jwt.pq.status === "absent", `${era} data.jwt with no post-quantum token, pqRequiredFrom null -> verified classically, valid`);
   r = await verifyAttestation(t, { jwksUrl: JWKS_URL, pqRequiredFrom: "2020-01-01T00:00:00Z" });
   assert(r.valid === false && r.checks.jwt.passed === false, `${era} ...and past the verifier's cutoff that absence fails`);
   t = clone(resp); delete t.data.jwt;
@@ -291,7 +300,9 @@ for (const era of ["v1", "v2"]) {
   r = await verifyTrustProfile(await makeTrust(era, { tamper: true }), { jwksUrl: JWKS_URL });
   assert(r.checks.signature.passed && r.checks.pq.status === "refuted" && !r.valid, `trust ${era}: tampered companion -> refuted, valid=false`);
   r = await verifyTrustProfile(await makeTrust(era, { withPq: false }), { jwksUrl: JWKS_URL });
-  assert(r.valid && r.checks.pq.status === "absent", `trust ${era}: absent -> reported, still valid`);
+  assert(!r.valid && r.checks.pq.status === "absent", `trust ${era}: absent -> fails under the default cutoff`);
+  r = await verifyTrustProfile(await makeTrust(era, { withPq: false }), { jwksUrl: JWKS_URL, pqRequiredFrom: null });
+  assert(r.valid && r.checks.pq.status === "absent", `trust ${era}: absent with pqRequiredFrom null -> reported, valid`);
   r = await verifyTrustProfile(await makeTrust(era, { withPq: false }), { jwksUrl: JWKS_URL, pqRequiredFrom: "2020-01-01" });
   assert(!r.valid && r.checks.pq.status === "absent", `trust ${era}: absent past the verifier's cutoff -> valid=false`);
 }
@@ -339,6 +350,25 @@ console.log("\n=== absent names the call, not the artifact ===");
   r = await verifyAttestation(jwt, { jwksUrl: JWKS_URL, pqJwt });       // companion supplied
   assert(r.checks.pq.status === "verified",
     'the same token WITH options.pqJwt -> verified (the artifact was never the problem)');
+}
+
+// 2.0.0: the post-quantum signature is required by default in access mode.
+console.log("\n=== default cutoff (2.0.0) ===");
+{
+  assert(DEFAULT_PQ_REQUIRED_FROM === "2026-09-01T00:00:00Z", "DEFAULT_PQ_REQUIRED_FROM is 2026-09-01T00:00:00Z");
+  const { jwt } = await makeJwt("v2");
+  let r = await verifyAttestation(jwt, { jwksUrl: JWKS_URL });
+  assert(!r.valid && /required from 2026-09-01T00:00:00Z and absent: no pqJwt was supplied to this call/.test(r.checks.pq.reason ?? ""),
+    "bare token without options.pqJwt under the default -> fails, and the reason says to pass options.pqJwt");
+  r = await verifyAttestation(await makeResponse("v2", { withPq: false }), { jwksUrl: JWKS_URL, pqRequiredFrom: "not a date" });
+  assert(r.valid === false && r.checks.pq.passed === false, "an unreadable pqRequiredFrom fails closed (the signature is required)");
+  assert(/unreadable, so treated as passed/.test(r.checks.pq.reason ?? ""), "the reason names an unreadable cutoff as such");
+  r = await verifyAttestation(await makeResponse("v2", { withPq: false }), { jwksUrl: JWKS_URL, pqRequiredFrom: undefined });
+  assert(r.valid === false, "pqRequiredFrom undefined is the default, not an opt-out");
+  r = await verifyAttestation(await makeResponse("v2", { withPq: false }), { jwksUrl: JWKS_URL, mode: "evidence" });
+  assert(r.valid === true && r.checks.pq.status === "absent", "evidence mode still never refuses for a missing post-quantum signature");
+  r = await verifyAttestation(await makeResponse("v2"), { jwksUrl: JWKS_URL });
+  assert(r.valid === true && r.checks.pq.status === "verified", "a response carrying its post-quantum signature passes under the default");
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -64,6 +64,6 @@ All examples verify attestations against the [State Attestation Specification](h
 - **Attestation format** — signed boolean assertions over on-chain state
 - **Signing scheme** — ECDSA P-256 (ES256) with JWKS key distribution
 - **Condition hashes** — SHA-256 tamper seals over evaluated predicates
-- **Verification algorithm** — the four core checks (spec Section 12; Checks 5 and 6 are optional), which any relying party can run offline
+- **Verification algorithm**: the four core checks (spec Section 12; Check 5 is optional, and Check 6, the post-quantum signature, is recommended for a live access decision and not implemented in this file), which any relying party can run offline
 
 The format is the standard. The computation behind it is an implementation detail.

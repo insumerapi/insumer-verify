@@ -18,7 +18,11 @@
  * Run: node test-v2.mjs
  */
 
-import { verifyAttestation } from "./build/index.js";
+import { verifyAttestation as verifyAttestationDefault } from "./build/index.js";
+// These fixtures are signed with a test key and carry no post-quantum signature, so the
+// classical checks are tested with the post-quantum requirement switched off (pqRequiredFrom: null).
+// The default requirement itself is tested in test-pq.mjs.
+const verifyAttestation = (input, options) => verifyAttestationDefault(input, { pqRequiredFrom: null, ...(options ?? {}) });
 
 const subtle = globalThis.crypto.subtle;
 const V2_DOMAIN = "insumer.attestation.v2";

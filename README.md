@@ -2,7 +2,7 @@
 
 [![npm](https://img.shields.io/npm/v/insumer-verify)](https://www.npmjs.com/package/insumer-verify) [![PyPI](https://img.shields.io/pypi/v/insumer-verify)](https://pypi.org/project/insumer-verify/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/insumerapi/insumer-verify/blob/main/LICENSE)
 
-Client-side verifier for [InsumerAPI](https://insumermodel.com/developers/) wallet auth attestations. Validates ECDSA P-256 signatures, condition hashes, block freshness, and attestation expiry. Zero runtime dependencies. Web Crypto API. Node.js 18+ and modern browsers. Type-agnostic: verifies every condition type (`token_balance`, `nft_ownership`, `eas_attestation`, `farcaster_id`, `evm_view_call`, `ratio_to_amount`, `ratio_to_supply`, `erc8004_agent`, `erc7710_delegation`, `account_code`) by recomputing the condition hash from the signed `evaluatedCondition`; the only type-specific rule is the 5-minute issuance window applied when a result carries `erc7710_delegation`.
+Client-side verifier for [InsumerAPI](https://insumermodel.com/developers/) wallet auth attestations. Validates ECDSA P-256 signatures, the ML-DSA-65 post-quantum signature, condition hashes, block freshness, and attestation expiry. One runtime dependency, `@noble/post-quantum`, for ML-DSA-65; ECDSA uses the Web Crypto API. Node.js 20.19+ and modern browsers. Type-agnostic: verifies every condition type (`token_balance`, `nft_ownership`, `eas_attestation`, `farcaster_id`, `evm_view_call`, `ratio_to_amount`, `ratio_to_supply`, `erc8004_agent`, `erc7710_delegation`, `account_code`) by recomputing the condition hash from the signed `evaluatedCondition`; the only type-specific rule is the 5-minute issuance window applied when a result carries `erc7710_delegation`.
 
 Part of the InsumerAPI ecosystem: [REST API](https://insumermodel.com/developers/) (46 endpoints, 37 chains) | [MCP server](https://www.npmjs.com/package/mcp-server-insumer) (npm) | [LangChain](https://pypi.org/project/langchain-insumer/) (PyPI) | [ElizaOS](https://www.npmjs.com/package/@insumermodel/plugin-eliza) (10 actions, npm) | [ChatGPT plugin](https://chatgpt.com/plugins/plugin_asdk_app_6ac02f0983b0819189bdf9074149a9bb) (OpenAI plugin directory)
 
@@ -12,7 +12,11 @@ Part of the InsumerAPI ecosystem: [REST API](https://insumermodel.com/developers
 npm install insumer-verify
 ```
 
-The same verifier is on PyPI for Python 3.9+, built from [`python/`](./python/) in this repository: `pip install insumer-verify` (add `[pq]` to check the post-quantum signature). Both packages implement the same specification and pass the same 30 published test vectors; see [python/README.md](./python/README.md).
+The same verifier is on PyPI for Python 3.9+, built from [`python/`](./python/) in this repository: `pip install insumer-verify`. Both packages implement the same specification and pass the same 30 published test vectors; see [python/README.md](./python/README.md).
+
+### 2.0.0: the post-quantum signature is required by default
+
+From 2.0.0, a live access decision (`mode: "access"`, the default) requires a verified post-quantum signature. An attestation or trust profile without one, or with one this verifier cannot check, fails `valid`. Since September 1, 2026 every attestation and trust profile InsumerAPI issues carries the post-quantum signature whenever post-quantum signing is configured, so a genuine response passes as before, with two exceptions. A JWT verified as a bare string now needs its `pqJwt` passed beside it (`options.pqJwt`), or it fails. And the post-quantum key comes only from a key set: for a raw response (not a bare JWT) the classical check can fall back to the key built into this package, the post-quantum check never can, so a verifier that can neither fetch the key set (by default `https://insumermodel.com/.well-known/jwks.json`) nor was given a saved copy (`jwks`) now fails genuine responses. What fails is a response carrying only the ES256 signature, which is what someone holding a broken classical key would produce. `@noble/post-quantum` is now a dependency rather than an optional one, and Node.js 20.19 or later is required, as it is for that library. To keep the 1.x behavior, pass `pqRequiredFrom: null`; see "Post-quantum signature" below.
 
 ## Get an API Key
 
@@ -198,7 +202,7 @@ const result = await verifyAttestation(data, { maxAge: 120 });
 
 ```html
 <script type="module">
-  import { verifyAttestation } from "https://esm.sh/insumer-verify@1.11.2";
+  import { verifyAttestation } from "https://esm.sh/insumer-verify@2.0.0";
 
   // apiResponse = attestation from your backend
   const result = await verifyAttestation(apiResponse, {
@@ -238,7 +242,7 @@ await verifyAttestation(apiResponse, { maxAge: 120, clockSkew: 120 }); // two mi
 
 ### JWKS key discovery
 
-On the raw attestation and trust paths, insumer-verify uses the hardcoded InsumerAPI ECDSA public key unless you pass `jwksUrl` or `jwks`; the JWT path and the post-quantum signature always resolve their keys from a JWKS (fetched from `jwksUrl`, default `https://insumermodel.com/.well-known/jwks.json`, or the `jwks` object you supply). Unless `jwks` is supplied, the JWT path fetches the JWKS on each call; for a high-volume gate, pass a cached key set as `jwks`. If the key set may be unreachable when you verify (an offline gate, a record read years later), supply a saved copy as `jwks`: nothing is fetched on any path, and every verdict comes from the same key set. With neither option set, an outage reaches the two input formats differently, because only the raw paths carry a built-in key: a raw response still verifies classically and reports its post-quantum signature `unverifiable` (the post-quantum key comes only from a key set), while a JWT string fails the signature verdict with the fetch error. Opt in to dynamic key discovery for the raw paths too:
+On the raw attestation and trust paths, insumer-verify uses the hardcoded InsumerAPI ECDSA public key unless you pass `jwksUrl` or `jwks`; the JWT path and the post-quantum signature always resolve their keys from a JWKS (fetched from `jwksUrl`, default `https://insumermodel.com/.well-known/jwks.json`, or the `jwks` object you supply). Unless `jwks` is supplied, the JWKS is fetched on each call that needs it, with no cache: on the JWT path always, and on the raw paths for the post-quantum key whenever the response carries a post-quantum signature. For a high-volume gate, pass a cached key set as `jwks`. If the key set may be unreachable when you verify (an offline gate, a record read years later), supply a saved copy as `jwks`: nothing is fetched on any path, and every verdict comes from the same key set. With neither option set, an outage reaches the two input formats differently, because only the raw paths carry a built-in key: a raw response still passes the classical signature check but reports its post-quantum signature `unverifiable` (the post-quantum key comes only from a key set), which fails `valid` in access mode under the default cutoff since 2.0.0, while a JWT string fails the signature verdict with the fetch error. Opt in to dynamic key discovery for the raw paths too:
 
 ```typescript
 const result = await verifyAttestation(apiResponse, {
@@ -299,12 +303,19 @@ Trust profiles carry the same post-quantum signature under `pqKid: insumer-trust
 
 A classical `kid` this library does not know selects no preimage, so the post-quantum signature is `unverifiable`, never `refuted`: a verifier must tolerate a signing kid it has not met. A known kid naming the wrong artifact type is a relabelled artifact and stays `refuted`.
 
-`refuted` always fails `valid`. `absent` and `unverifiable` are reported and do not affect
-`valid` unless you set your own cutoff:
+`refuted` always fails `valid`. In `access` mode (the default), `absent` and `unverifiable` also
+fail `valid` once the cutoff has passed by your own clock. The cutoff is `pqRequiredFrom`, which
+defaults to `DEFAULT_PQ_REQUIRED_FROM` (`"2026-09-01T00:00:00Z"`, the day InsumerAPI began adding
+the ML-DSA-65 signature to every attestation and trust profile). The date inside the artifact never moves it, so a forged artifact
+cannot escape it by claiming an earlier `attestedAt`. A value that is not a readable date fails
+closed.
 
 ```js
-// Live access decision: from this date, require a verified post-quantum signature.
-await verifyAttestation(response, { jwksUrl, pqRequiredFrom: "2027-06-01T00:00:00Z" });
+// Live access decision: the default already requires a verified post-quantum signature.
+await verifyAttestation(response, { jwksUrl });
+
+// Opting out (the 1.x behavior): the post-quantum signature is reported but never required.
+await verifyAttestation(response, { jwksUrl, pqRequiredFrom: null });
 
 // Reading an artifact after the fact (audit, dispute): never refused for lacking a post-quantum signature;
 // pqActivatedAt (the anchored binding date) lets the verifier say whether one existed at issuance.
@@ -313,19 +324,14 @@ r.checks.pq.status;            // "absent"
 r.checks.pq.existedAtIssuance; // false -> the post-quantum signature did not exist when this was issued
 ```
 
-ML-DSA is not in Web Crypto. Install the optional peer dependency to verify post-quantum signatures:
+Evidence mode reports and never refuses, because artifacts issued before September 1, 2026 legitimately carry no post-quantum signature. Read the report with this in mind: once a classical key is broken, an artifact with no verified post-quantum signature proves nothing on its own, since its signed `attestedAt` can be set to any date. It keeps its value as evidence only if something outside it fixed when it existed, for example its hash recorded in a transparency log or on chain at the time.
 
-```
-npm install @noble/post-quantum
-```
+ML-DSA is not in Web Crypto, so this package depends on `@noble/post-quantum` (installed with it since 2.0.0).
 
-`@noble/post-quantum` requires Node.js 20.19 or later, so checking the post-quantum signature needs that version; everything else runs on Node.js 18+.
-
-Without it the post-quantum signature is reported as `unverifiable` with a reason, never silently passed or failed.
 When you verify a **bare JWT string**, the post-quantum signature cannot travel with it: pass it as
 `options.pqJwt`, or wrap the pair as `{ data: { jwt, pqJwt } }`. Omit it and the verdict is
-`absent` (which a `pqRequiredFrom` policy refuses) on an artifact whose post-quantum signature would
-verify. Note that `{ data: { jwt, pqJwt } }` is a tokens-only wrapper, not the `format: "jwt"
+`absent`, which fails `valid` under the default cutoff (since 2.0.0), on an artifact whose
+post-quantum signature would verify. Note that `{ data: { jwt, pqJwt } }` is a tokens-only wrapper, not the `format: "jwt"
 response`, which also carries `attestation`, `sig` and `kid`; hand that whole response over as
 it came and the post-quantum signature is picked up from `data.pqJwt` for you.
 
@@ -341,9 +347,9 @@ it came and the post-quantum signature is picked up from `data.pqJwt` for you.
 | `options.jwksUrl` | `string` | Optional JWKS URL for dynamic key discovery (e.g. `https://insumermodel.com/.well-known/jwks.json`) |
 | `options.jwks` | `{ keys: JwksKey[] }` | A key set you already hold (e.g. a saved copy kept with your records). Resolves both the ECDSA and ML-DSA-65 keys from it; nothing is fetched; takes precedence over `jwksUrl`. See "Keeping records for years" |
 | `options.pqJwt` | `string` | The `pqJwt` sibling, when verifying a JWT string; the object envelope form picks it up from `data.pqJwt` automatically |
-| `options.pqRequiredFrom` | `string \| Date` | Your own cutoff: an absent or unverifiable post-quantum signature fails only once this date has passed, judged by your clock. **This is the only option that can make an absent or unverifiable post-quantum signature fail `valid`.** A refuted post-quantum signature always fails |
+| `options.pqRequiredFrom` | `string \| Date \| null` | The cutoff: in `access` mode an absent or unverifiable post-quantum signature fails once this date has passed, judged by your clock. Default `DEFAULT_PQ_REQUIRED_FROM` (`"2026-09-01T00:00:00Z"`), so the post-quantum signature is required. `null` opts out: it is reported but never required. A value that is not a readable date fails closed. A refuted post-quantum signature always fails |
 | `options.mode` | `"access" \| "evidence"` | `access` (default) applies the cutoff; `evidence` never refuses for a missing post-quantum signature and only reports |
-| `options.pqActivatedAt` | `string \| Date` | The anchored key-binding block time; when set, `checks.pq.existedAtIssuance` says whether a post-quantum signature could have existed when the artifact was issued. **Reporting only: it never affects `passed` or `valid`.** To enforce the post-quantum signature, set `pqRequiredFrom` |
+| `options.pqActivatedAt` | `string \| Date` | The anchored key-binding block time; when set, `checks.pq.existedAtIssuance` says whether a post-quantum signature could have existed when the artifact was issued. **Reporting only: it never affects `passed` or `valid`.** Enforcement is `pqRequiredFrom` |
 
 > **Common mistake:** Pass the **full API response** (`await res.json()`), not `response.data` or `response.data.attestation`. The function expects the outer envelope `{ok, data: {attestation, sig, kid}, meta}`. Passing the inner `data` object returns `valid: false` with the signature's reason `"Invalid response: missing data object"`. Since 1.11.0 no input makes `verifyAttestation` throw: anything that is not an attestation response is a failed verdict with the parse error as its reason. Since 1.11.1 that includes a JWT whose `exp` or `iat` is not a JSON number of seconds within the date range (for example a string, an object or `1e20`): a malformed `exp` fails `checks.expiry` with the reason `Invalid exp claim`, and a malformed `iat` is treated as absent. In 1.11.0 such a token made the promise reject.
 
@@ -432,7 +438,7 @@ if (result.valid) render(result.trust);
 | **Counts** (`checks.counts`, since 1.11.0) | `passCount` and `failCount` are not signed, so they are recounted from the signed `results` (each `met` that is `true` or `false`); a count that disagrees, or one present without the other, fails. Neither present passes with a reason; a JWT carries no counts and reports it as not applicable (spec Check 2a) |
 | **Freshness** | Checks `blockTimestamp` age against caller-defined `maxAge` plus the `clockSkew` allowance (optional, skipped if `maxAge` is not set) |
 | **Expiry** | Checks whether the attestation's validity window has elapsed, allowing `clockSkew` seconds past `expiresAt`, and anchors the window to the signed `attestedAt`: `expiresAt` is bounded by `attestedAt` + 30 minutes (5 for a delegation verdict) plus the fixed 60-second binding grace (`EXPIRY_BINDING_GRACE_MS`, a verifier tolerance the spec permits), so a tampered future `expiresAt` cannot extend the window |
-| **Post-quantum signature** | Verifies `pqSig` with ML-DSA-65 over the post-quantum domain tag plus the same classical preimage, key resolved by `pqKid`; in the JWT format, verifies `pqJwt` over its own `header.payload` and binds it to the `jwt` by the full claim set; always reported once the token parses and names the response's `kid`, including when a later check fails; reported as `verified`, `refuted`, `absent`, or `unverifiable` (spec Check 6). Needs the optional `@noble/post-quantum` peer; without it a present post-quantum signature is `unverifiable` |
+| **Post-quantum signature** | Verifies `pqSig` with ML-DSA-65 over the post-quantum domain tag plus the same classical preimage, key resolved by `pqKid`; in the JWT format, verifies `pqJwt` over its own `header.payload` and binds it to the `jwt` by the full claim set; always reported once the token parses and names the response's `kid`, including when a later check fails; reported as `verified`, `refuted`, `absent`, or `unverifiable` (spec Check 6). In `access` mode an `absent` or `unverifiable` verdict fails `valid` under the default cutoff (since 2.0.0) |
 | **Tokens in the response** (`checks.jwt`) | Only when a response object carries `data.jwt` beside `data.attestation`, which is what `format: "jwt"` returns. The tokens are verified too and bound to the attestation just verified: the ES256 signature of `jwt` under the same `kid`, its condition hashes, that it is the token of this attestation (`jti`, `pass`, `results`, `exp` equal the attestation's), and its post-quantum `pqJwt` over the full claim set, reported as `checks.jwt.pq`. A failure fails `valid`. Absent from the result when the response carries no tokens, so every other shape reports exactly the five verdicts above |
 
 **Merkle proofs are not checked here.** When a response was requested in proof mode, the `proof` object on each result (an EIP-1186 account or storage proof) sits inside the signed bytes, so the signature check covers its integrity, but this library does not walk the proof. Checking a proof means fetching that block's header from a node you trust and verifying the branch against its `stateRoot`; the [verification guide](https://insumermodel.com/developers/verification/) describes the procedure. Treat `valid: true` as "InsumerAPI issued this, unmodified", never as "the proof was recomputed".

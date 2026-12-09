@@ -81,10 +81,16 @@ def test_existed_at_issuance_is_reporting_only(vectors, saved_jwks, no_network):
     out = verify_attestation(v["response"], jwks=saved_jwks, pq_activated_at="2026-09-01T23:30:53Z")
     assert out["checks"]["pq"]["status"] == "verified"
     assert out["checks"]["pq"]["existedAtIssuance"] is True
-    early = verify_attestation(vectors["01-token-balance-met"]["response"], jwks=saved_jwks, pq_activated_at="2026-09-01T23:30:53Z")
+    early = verify_attestation(vectors["01-token-balance-met"]["response"], jwks=saved_jwks, pq_activated_at="2026-09-01T23:30:53Z", pq_required_from=None)
     assert early["checks"]["pq"]["status"] == "absent"
     assert early["checks"]["pq"]["existedAtIssuance"] is False
-    assert early["checks"]["pq"]["passed"] is True
+    assert early["checks"]["pq"]["passed"] is True  # reporting only: existedAtIssuance never fails the artifact
+
+
+def test_future_cutoff_overrides_the_default(vectors, saved_jwks, no_network):
+    out = verify_attestation(vectors["01-token-balance-met"]["response"], jwks=saved_jwks, pq_required_from="2999-01-01T00:00:00Z")
+    assert out["checks"]["pq"]["status"] == "absent"
+    assert out["checks"]["pq"]["passed"] is True
 
 
 def test_inner_data_object_fails_with_the_documented_reason(vectors):

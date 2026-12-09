@@ -1,7 +1,7 @@
 {
   "vector": "12-pq-companion-v2",
   "description": "A v2 attestation carrying the post-quantum signature (pqSig, pqKid) as issued.",
-  "note": "Real response, signed by the production ES256 key and the production ML-DSA-65 key. The post-quantum signature, pqSig, signs \"insumer.attestation.pq1\" + \"\\n\" + the exact classical preimage the classical kid selects (ML-DSA-65, FIPS 204; key insumer-attest-pq1 in the JWKS as an RFC 9964 AKP entry). It is reported as a fifth verdict, pq, beside the four classical checks; a refuted post-quantum signature always fails, an absent or unverifiable one fails only under the verifier's own pqRequiredFrom policy. Expected pq status: verified.",
+  "note": "Real response, signed by the production ES256 key and the production ML-DSA-65 key. The post-quantum signature, pqSig, signs \"insumer.attestation.pq1\" + \"\\n\" + the exact classical preimage the classical kid selects (ML-DSA-65, FIPS 204; key insumer-attest-pq1 in the JWKS as an RFC 9964 AKP entry). It is reported as a fifth verdict, pq, beside the four classical checks; a refuted post-quantum signature always fails, and an absent or unverifiable one fails from the verifier's pqRequiredFrom cutoff (spec Check 6 recommends requiring it for a live access decision from 2026-09-01T00:00:00Z, which insumer-verify 2.0.0 does by default). Expected pq status: verified.",
   "options": {
     "jwksUrl": "https://insumermodel.com/.well-known/jwks.json"
   },

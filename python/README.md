@@ -10,15 +10,11 @@ This is the Python counterpart of the [`insumer-verify` npm package](https://www
 pip install insumer-verify
 ```
 
-The post-quantum signature needs an ML-DSA-65 implementation, which the standard library does not have:
+Python 3.9 or later. Two dependencies: `cryptography`, and `dilithium-py` for the ML-DSA-65 post-quantum signature, which the standard library does not have. Since 2.0.0 `dilithium-py` installs with the package; the `[pq]` extra is still accepted and adds nothing.
 
-```bash
-pip install "insumer-verify[pq]"
-```
+### 2.0.0: the post-quantum signature is required by default
 
-Without it the post-quantum signature is reported `unverifiable`. It is never silently passed and never silently failed.
-
-Python 3.9 or later. The only required dependency is `cryptography`.
+From 2.0.0, a live access decision (`mode="access"`, the default) requires a verified post-quantum signature. An attestation or trust profile without one, or with one this verifier cannot check, fails `valid`. Since September 1, 2026 every attestation and trust profile InsumerAPI issues carries the post-quantum signature whenever post-quantum signing is configured, so a genuine response passes as before, with two exceptions. A JWT verified as a bare string now needs its `pqJwt` passed beside it (`pq_jwt=`), or it fails. And the post-quantum key comes only from a key set: for a raw response (not a bare JWT) the classical check can fall back to the key built into this package, the post-quantum check never can, so a verifier that can neither fetch the key set (by default `https://insumermodel.com/.well-known/jwks.json`) nor was given a saved copy (`jwks=`) now fails genuine responses. What fails is a response carrying only the ES256 signature, which is what someone holding a broken classical key would produce. To keep the 1.x behavior, pass `pq_required_from=None`.
 
 ## Get an API key
 
@@ -128,11 +124,11 @@ All options are keyword-only.
 | `jwks_url` | str | Fetch the key set from this URL and select the key by `kid` |
 | `jwks` | dict | A key set you already hold. Nothing is fetched; takes precedence over `jwks_url` |
 | `pq_jwt` | str | The post-quantum `pqJwt` when verifying a bare JWT string |
-| `pq_required_from` | ISO string or datetime | Your own cutoff: from this date, judged by your clock, an absent or unverifiable post-quantum signature fails `valid`. The only option that can make a missing post-quantum signature fail. A refuted post-quantum signature always fails |
+| `pq_required_from` | ISO string, datetime or `None` | The cutoff: in `access` mode, from this date, judged by your clock, an absent or unverifiable post-quantum signature fails `valid`. Default `DEFAULT_PQ_REQUIRED_FROM` (`"2026-09-01T00:00:00Z"`), so the post-quantum signature is required. `None` opts out: it is reported but never required. The date inside the artifact never moves the cutoff. A refuted post-quantum signature always fails |
 | `mode` | `"access"` or `"evidence"` | `access` (default) applies the cutoff. `evidence` never refuses for a missing post-quantum signature and only reports; use it when reading an artifact after the fact |
 | `pq_activated_at` | ISO string or datetime | The anchored key-binding time. When set, `checks["pq"]["existedAtIssuance"]` says whether a post-quantum signature could have existed when the artifact was issued. Reporting only |
 
-With neither `jwks` nor `jwks_url`, the built-in InsumerAPI P-256 key is used for the classical signature and the post-quantum signature is `unverifiable` (its key must come from a key set).
+With neither `jwks` nor `jwks_url`, the classical signature of a raw response is checked against the built-in InsumerAPI P-256 key, and the key set is fetched from `DEFAULT_JWKS_URL` (`https://insumermodel.com/.well-known/jwks.json`) for a JWT and for the post-quantum signature. If that fetch fails, the post-quantum signature is `unverifiable` (its key must come from a key set), which fails `valid` in access mode under the default cutoff.
 
 ## What gets verified
 
@@ -142,7 +138,7 @@ With neither `jwks` nor `jwks_url`, the built-in InsumerAPI P-256 key is used fo
 | **Condition hashes** | Recomputes SHA-256 of each `evaluatedCondition` (canonical JSON per the scheme) and compares to `conditionHash`. A result lacking either field fails at its index. On a trust profile, the same for every check in every dimension (`failures` named `dimension[index]`); a profile with no hashes at all predates the fields and passes with a reason |
 | **Freshness** | `blockTimestamp` age against `max_age` plus `clock_skew`. Optional |
 | **Expiry** | Whether the window has elapsed, allowing `clock_skew` past `expiresAt`, with `expiresAt` bound to the signed `attestedAt`: at most 30 minutes later (5 for a delegation verdict) plus a fixed 60-second grace, so an edited future `expiresAt` cannot extend the window |
-| **Post-quantum signature** | `pqSig` verified with ML-DSA-65 over the post-quantum domain tag plus the same classical preimage, key resolved by `pqKid`. In the JWT format, `pqJwt` is verified over its own `header.payload` and bound to `jwt` by the full claim set. Reported as `verified`, `refuted`, `absent` or `unverifiable` |
+| **Post-quantum signature** | `pqSig` verified with ML-DSA-65 over the post-quantum domain tag plus the same classical preimage, key resolved by `pqKid`. In the JWT format, `pqJwt` is verified over its own `header.payload` and bound to `jwt` by the full claim set. Reported as `verified`, `refuted`, `absent` or `unverifiable`. In `access` mode an `absent` or `unverifiable` verdict fails `valid` under the default cutoff (since 2.0.0). In `evidence` mode nothing is refused; once a classical key is broken, an artifact with no verified post-quantum signature proves nothing on its own, since its signed date can be set back |
 | **Tokens in the response** (`checks["jwt"]`) | Only when the response carries `data.jwt` beside `data.attestation`. The token is verified under the same `kid`, its condition hashes recomputed, its `jti`, `pass`, `results` and `exp` matched to the attestation, and its post-quantum `pqJwt` reported under `checks["jwt"]["pq"]`. A failure fails `valid` |
 
 Key selection is a verdict, not an escape. When a key set is in play and the response's `kid` selects no usable key in it, the signature check fails with that reason alone; the other checks need no key and still report their own results. Nothing is ever substituted for the key the signature claims.
@@ -179,7 +175,7 @@ The verdicts are the same on every input the two can both read. The Python packa
 
 - `jwks` must be a dict (the parsed JWKS document); anything else is a `TypeError`, where the JavaScript treats a falsy value as unset and uses its built-in key.
 - `max_age` and `clock_skew` must be numbers; a string is a `TypeError`, where the JavaScript coerces it.
-- `pq_required_from` and `pq_activated_at` must be ISO 8601 strings or `datetime` objects. A value that cannot be read is a `ValueError`, where `Date.parse` would read forms like `"Jan 1 2020"` and treat an unreadable one as "no cutoff". A falsy value (`0`, `""`, `None`) is unset in both.
+- `pq_required_from` and `pq_activated_at` must be ISO 8601 strings or `datetime` objects. A value that cannot be read is a `ValueError`, where `Date.parse` would read forms like `"Jan 1 2020"` and treat an unreadable one as a cutoff already passed (it fails closed). `None` opts out in both (`null` in JavaScript). Any other falsy value (`0`, `""`) leaves the default in force here; the JavaScript reads it as a date already passed, so both require the post-quantum signature. For `pq_activated_at`, a falsy value is unset in both.
 - Timestamps inside artifacts are read as `new Date(value)` reads them, including out-of-range fields making the value invalid, a day past the end of its month rolling over, a boolean reading as 0 or 1, and a number reading as milliseconds. Only the ISO 8601 forms are parsed; the issuer emits nothing else.
 
 Reason strings name Python things (`pq_jwt`, `dilithium-py`) where the JavaScript names its own. The one wording difference on a verdict: an artifact nested past the depth bound is reported on the signature check as "Signature verification error: Artifact nests deeper than 128 levels", the same text the JavaScript package uses.

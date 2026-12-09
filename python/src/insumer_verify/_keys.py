@@ -2,7 +2,7 @@
 
 The JWKS holds keys of two types. The first three entries are one ECDSA P-256
 key under three ``kid`` values; the last two are RFC 9964 ``AKP`` entries for
-the ML-DSA-65 post-quantum companion key. Keys are selected by ``kid`` and
+the ML-DSA-65 post-quantum key. Keys are selected by ``kid`` and
 never by position.
 """
 
@@ -248,7 +248,7 @@ def ecdsa_verify(jwk: Dict[str, str], signature: bytes, message: bytes, accept_d
         return False
 
 
-# ── ML-DSA-65 (post-quantum companion) ───────────────────────────────
+# ── ML-DSA-65 (post-quantum signature) ───────────────────────────────
 
 _ml_dsa_loaded = False
 _ml_dsa_verify: Optional[Callable[[bytes, bytes, bytes], bool]] = None
@@ -257,10 +257,11 @@ _ml_dsa_verify: Optional[Callable[[bytes, bytes, bytes], bool]] = None
 def load_ml_dsa() -> Optional[Callable[[bytes, bytes, bytes], bool]]:
     """``verify(signature, message, public_key) -> bool`` for ML-DSA-65, or ``None``.
 
-    ML-DSA is not in the standard library, so verification uses ``dilithium-py``
-    when it is installed (``pip install insumer-verify[pq]``). Without it the
-    companion is reported ``unverifiable``: never a silent pass, never a silent
-    failure. FIPS 204 pure mode with an empty context, as the issuer signs.
+    ML-DSA is not in the standard library, so verification uses ``dilithium-py``,
+    a dependency of this package since 2.0.0. If it cannot be imported the
+    post-quantum signature is reported ``unverifiable`` (which fails ``valid`` in
+    access mode under the default cutoff). FIPS 204 pure mode with an empty
+    context, as the issuer signs.
     """
     global _ml_dsa_loaded, _ml_dsa_verify
     if _ml_dsa_loaded:
@@ -279,4 +280,4 @@ def load_ml_dsa() -> Optional[Callable[[bytes, bytes, bytes], bool]]:
     return verify
 
 
-PQ_UNAVAILABLE_REASON = "ML-DSA verifier unavailable in this runtime (install dilithium-py, or insumer-verify[pq])"
+PQ_UNAVAILABLE_REASON = "ML-DSA verifier unavailable in this runtime (install dilithium-py)"

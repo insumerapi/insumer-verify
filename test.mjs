@@ -214,12 +214,15 @@ console.log("\nTest 7: Invalid response shape");
 console.log("\nTest 7b: passCount / failCount recounted");
 {
   const { response } = await generateTestAttestation();
-  let r = await verifyAttestation(response);
+  // This fixture is signed by a throwaway key, so the signature check (and with it valid)
+  // fails whatever the counts say; these assertions are about the counts verdict alone.
+  // pqRequiredFrom: null keeps the post-quantum default out of the picture as well.
+  let r = await verifyAttestation(response, { pqRequiredFrom: null });
   assert(r.checks.counts.passed === true, "Honest counts pass");
   const edited = structuredClone(response);
   edited.data.attestation.passCount = 99;
-  r = await verifyAttestation(edited);
-  assert(r.checks.counts.passed === false && r.valid === false && r.checks.counts.reason.includes("passCount is 99"), "An edited passCount fails counts and valid");
+  r = await verifyAttestation(edited, { pqRequiredFrom: null });
+  assert(r.checks.counts.passed === false && r.valid === false && r.checks.counts.reason.includes("passCount is 99"), "An edited passCount fails counts (and valid)");
   const edited2 = structuredClone(response);
   edited2.data.attestation.failCount = 1;
   r = await verifyAttestation(edited2);
@@ -390,7 +393,7 @@ console.log("\nTest 16: Key selection failure leaves the other verdicts independ
   assert(result.checks.signature.passed === false && /no key matching kid/.test(result.checks.signature.reason), "(a) unknown kid: the signature verdict carries the key-selection reason");
   assert(result.checks.conditionHashes.passed === true, "(a) unknown kid: condition hashes are recomputed and reproduce");
   assert(result.checks.freshness.passed === true && result.checks.expiry.passed === true, "(a) unknown kid: freshness and expiry report their own results");
-  assert(result.checks.pq.status === "absent" && result.checks.pq.passed === true, "(a) unknown kid, no companion transmitted: pq is absent, not unverifiable");
+  assert(result.checks.pq.status === "absent", "(a) unknown kid, no post-quantum signature transmitted: pq is absent, not unverifiable");
 
   // (b) missing kid, key set fetched, companion transmitted (the shape of published vector 19)
   ({ response } = await generateTestAttestation());
@@ -402,7 +405,7 @@ console.log("\nTest 16: Key selection failure leaves the other verdicts independ
   assert(result.valid === false && /no kid/.test(result.checks.signature.reason), "(b) missing kid: valid is false and the signature verdict says so");
   assert(result.checks.conditionHashes.passed === true, "(b) missing kid: condition hashes are recomputed and reproduce");
   assert(result.checks.pq.status === "unverifiable" && /unknown to this verifier/.test(result.checks.pq.reason), "(b) missing kid, companion transmitted: pq is unverifiable (no preimage to rebuild), never refuted");
-  assert(result.checks.pq.passed === true, "(b) ...and without a pqRequiredFrom cutoff that is reported, not refused");
+  assert(result.checks.pq.passed === false, "(b) ...and under the default cutoff it fails, as on every other path");
   result = await (async () => { const r2 = serve(v2Only); try { return await verifyAttestation(response, { ...opts, pqRequiredFrom: "2020-01-01T00:00:00Z" }); } finally { r2(); } })();
   assert(result.checks.pq.passed === false, "(b) ...under a cutoff that has passed, the unverifiable companion fails, as on every other path");
 

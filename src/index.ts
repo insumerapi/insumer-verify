@@ -1,14 +1,16 @@
 /**
  * insumer-verify — Reference verifier for InsumerAPI attestations.
  *
- * Validates ECDSA P-256 signatures, condition hashes, block freshness,
- * and attestation expiry using the Web Crypto API. Zero dependencies.
- * Works in Node.js 18+ and modern browsers.
+ * Validates ECDSA P-256 signatures (Web Crypto), the ML-DSA-65 post-quantum
+ * signature (@noble/post-quantum, its one dependency), condition hashes, block
+ * freshness and attestation expiry. Works in Node.js 20.19+ and modern browsers.
  *
  * Accepts two input formats (auto-detected):
  * - **JWT string**: ES256-signed JWT from POST /v1/attest with format: "jwt"
  * - **Object**: Raw API response object with data.attestation and data.sig
  */
+
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 
 // ── Types ──────────────────────────────────────────────────────────
 
@@ -26,14 +28,14 @@ export interface VerifyResult {
     counts: CheckResult;
     freshness: CheckResult;
     expiry: CheckResult;
-    /** Post-quantum companion signature (ML-DSA-65), reported as a fifth, independent verdict. */
+    /** Post-quantum signature (ML-DSA-65), reported as a fifth, independent verdict. */
     pq: PqCheckResult;
     /**
      * Present only when a response object carries `data.jwt` BESIDE `data.attestation` (what the
      * API returns for `format: "jwt"`). The tokens in that response are verified too, and bound to
      * the attestation verified above, so nothing in the response is left unchecked: the ES256
      * signature of `jwt`, its condition hashes, that it is the token of THIS attestation (`jti`,
-     * `pass`, `results`, `exp`), and its `pqJwt` companion, reported under `pq`. A failure here
+     * `pass`, `results`, `exp`), and its `pqJwt` sibling, reported under `pq`. A failure here
      * fails `valid`.
      */
     jwt?: CheckResult & { pq?: PqCheckResult };
@@ -41,14 +43,15 @@ export interface VerifyResult {
 }
 
 /**
- * Fifth verdict: the post-quantum companion.
- * - `verified`     the companion was present, resolved by pqKid, and verified
- * - `refuted`      the companion was present and FAILED verification (tampered or wrong key)
- * - `absent`       the response carried no companion (normal for artifacts issued before PQ signing)
- * - `unverifiable` the companion was present but could not be checked (pqKid not in JWKS, JWKS
+ * Fifth verdict: the post-quantum signature.
+ * - `verified`     the post-quantum signature was present, resolved by pqKid, and verified
+ * - `refuted`      the post-quantum signature was present and FAILED verification (tampered or wrong key)
+ * - `absent`       the response carried no post-quantum signature (normal for artifacts issued before PQ signing)
+ * - `unverifiable` the post-quantum signature was present but could not be checked (pqKid not in JWKS, JWKS
  *                  unreachable, or no ML-DSA implementation available in this runtime)
- * `passed` reflects POLICY, not evidence: `refuted` always fails; `absent`/`unverifiable` fail only
- * when the caller's `pqRequiredFrom` date has passed and `mode` is "access". `existedAtIssuance`
+ * `passed` reflects POLICY, not evidence: `refuted` always fails; `absent`/`unverifiable` fail
+ * in "access" mode once the cutoff (`pqRequiredFrom`, default DEFAULT_PQ_REQUIRED_FROM) has
+ * passed; pass `pqRequiredFrom: null` to opt out. `existedAtIssuance`
  * is set only when the caller supplies `pqActivatedAt` (the anchored binding date).
  */
 export interface PqCheckResult extends CheckResult {
@@ -78,30 +81,34 @@ export interface VerifyOptions {
   /**
    * A key set you already hold, e.g. a copy of the JWKS kept alongside retained attestations.
    * When set, keys are resolved from this object and nothing is fetched; it takes precedence
-   * over `jwksUrl`. Covers both the ECDSA key and the ML-DSA-65 companion key. Keys are never
+   * over `jwksUrl`. Covers both the ECDSA key and the ML-DSA-65 post-quantum key. Keys are never
    * removed from the published JWKS (spec Section 4.2), so a saved copy stays valid for
    * everything signed before it was saved.
    */
   jwks?: { keys: JwksKey[] };
   /**
-   * Verification context. "access" (default): the PQ policy below applies to `valid`.
-   * "evidence": nothing is refused for lacking a companion; every verdict is reported and, when
-   * `pqActivatedAt` is supplied, `pq.existedAtIssuance` says whether the companion existed when the
-   * artifact was issued. Use "evidence" when reading an artifact after the fact (audit, dispute).
+   * Verification context. "access" (default): the post-quantum policy below applies to `valid`.
+   * "evidence": nothing is refused for lacking a post-quantum signature; every verdict is reported and, when
+   * `pqActivatedAt` is supplied, `pq.existedAtIssuance` says whether the post-quantum signature
+   * could have existed when the artifact was issued. Use "evidence" when reading an artifact after
+   * the fact (audit, dispute). After a classical key is broken, an artifact with no verified
+   * post-quantum signature proves nothing on its own: its signed date can be set back.
    */
   mode?: "access" | "evidence";
   /**
-   * The verifier's OWN cutoff: at wall-clock time >= this date, an artifact without a verified
-   * PQ companion fails `valid` in "access" mode. Nothing inside the artifact can move this date.
-   * Undefined (default) = the companion is reported but never required.
+   * The verifier's cutoff: at wall-clock time >= this date, an artifact without a verified
+   * post-quantum signature fails `valid` in "access" mode. Nothing inside the artifact can move
+   * this date. Undefined (default) = DEFAULT_PQ_REQUIRED_FROM (2026-09-01), so the post-quantum
+   * signature is required. null = opt out: the post-quantum signature is reported but never
+   * required. A value that is not a readable date fails closed (the signature is required).
    */
-  pqRequiredFrom?: string | Date;
+  pqRequiredFrom?: string | Date | null;
   /**
    * The anchored PQ binding date (from /.well-known/pq-key-binding.json). Enables `pq.existedAtIssuance`.
-   * Reporting only: it never affects `passed` or `valid`. To enforce the companion, set `pqRequiredFrom`.
+   * Reporting only: it never affects `passed` or `valid`. Enforcement is `pqRequiredFrom`.
    */
   pqActivatedAt?: string | Date;
-  /** Companion JWT for the JWT input path (the `pqJwt` sibling of `data.jwt`). Object inputs carry it in `data.pqJwt`. */
+  /** Post-quantum JWT for the JWT input path (the `pqJwt` sibling of `data.jwt`). Object inputs carry it in `data.pqJwt`. */
   pqJwt?: string;
 }
 
@@ -170,6 +177,14 @@ const DEFAULT_JWKS_URL = "https://insumermodel.com/.well-known/jwks.json";
  * (spec Section 9.4 RECOMMENDS 60). Overridden per call by `options.clockSkew`.
  */
 export const DEFAULT_CLOCK_SKEW_SECONDS = 60;
+
+/**
+ * The default post-quantum cutoff (spec Section 12, Check 6): InsumerAPI began signing every
+ * attestation and trust profile with ML-DSA-65 on this date. In "access" mode, an
+ * artifact without a verified post-quantum signature fails `valid` once this date has passed by
+ * the verifier's own clock. Pass `pqRequiredFrom` to choose another date, or null to opt out.
+ */
+export const DEFAULT_PQ_REQUIRED_FROM = "2026-09-01T00:00:00Z";
 
 /**
  * Grace on the expiresAt-to-attestedAt binding (spec Check 4, step 2), in milliseconds.
@@ -289,28 +304,15 @@ async function fetchJwksKey(options: VerifyOptions | undefined, kid?: string): P
 // classical preimage the classical `kid` selects (v1 bare JSON or v2 canonical JSON);
 // `pqJwt` is a separate compact JWS (alg "ML-DSA-65") over the same claims as `jwt`.
 // The PQ public key is an RFC 9964 JWK (kty "AKP", `pub`) in the same JWKS, resolved by
-// `pqKid`. ML-DSA is not in Web Crypto, so verification uses @noble/post-quantum when it is
-// installed; when it is not, the verdict is `unverifiable` (never a silent pass, never a
-// silent failure) so the caller sees exactly what could not be checked.
+// `pqKid`. ML-DSA is not in Web Crypto, so verification uses @noble/post-quantum, a dependency
+// of this package since 2.0.0.
 
 const PQ_ATTEST_DOMAIN = "insumer.attestation.pq1";
 const PQ_TRUST_DOMAIN = "insumer.trust.pq1";
 
 type MlDsa = { verify: (sig: Uint8Array, msg: Uint8Array, publicKey: Uint8Array) => boolean };
-let mlDsaPromise: Promise<MlDsa | null> | undefined;
 async function loadMlDsa(): Promise<MlDsa | null> {
-  if (!mlDsaPromise) {
-    mlDsaPromise = (async () => {
-      try {
-        const modName = "@noble/post-quantum/ml-dsa.js";
-        const mod = (await import(/* webpackIgnore: true */ modName)) as { ml_dsa65?: MlDsa };
-        return mod.ml_dsa65 ?? null;
-      } catch {
-        return null;
-      }
-    })();
-  }
-  return mlDsaPromise;
+  return (ml_dsa65 as unknown as MlDsa) ?? null;
 }
 
 async function fetchPqKey(options: VerifyOptions | undefined, pqKid: string): Promise<Uint8Array> {
@@ -336,12 +338,31 @@ function pqPolicy(
   }
   if (status === "refuted") return { passed: false, existedAtIssuance };
   if (status === "verified") return { passed: true, existedAtIssuance };
-  // absent / unverifiable: required only in access mode once the verifier's own date has passed
+  // absent / unverifiable: required in access mode once the cutoff has passed by the verifier's
+  // own clock. The cutoff defaults to DEFAULT_PQ_REQUIRED_FROM; only an explicit null opts out.
   const mode = options?.mode ?? "access";
-  if (mode === "evidence" || !options?.pqRequiredFrom) return { passed: true, existedAtIssuance };
-  const from = new Date(options.pqRequiredFrom).getTime();
-  const required = !isNaN(from) && Date.now() >= from;
+  if (mode === "evidence") return { passed: true, existedAtIssuance };
+  const from = pqCutoffMs(options);
+  if (from === null) return { passed: true, existedAtIssuance };
+  // A cutoff this verifier cannot read fails closed: it is treated as already passed.
+  const required = isNaN(from) || Date.now() >= from;
   return { passed: !required, existedAtIssuance };
+}
+
+// The cutoff in force: the caller's own date, the default when none is given, or null when the
+// caller passed null to opt out. NaN when the caller's value is not a readable date.
+function pqCutoffMs(options: VerifyOptions | undefined): number | null {
+  const v = options?.pqRequiredFrom;
+  if (v === null) return null;
+  if (v === undefined) return new Date(DEFAULT_PQ_REQUIRED_FROM).getTime();
+  return new Date(v).getTime();
+}
+
+function pqCutoffLabel(options: VerifyOptions | undefined): string {
+  const v = options?.pqRequiredFrom;
+  if (v === undefined) return DEFAULT_PQ_REQUIRED_FROM;
+  if (v instanceof Date) return isNaN(v.getTime()) ? "an unreadable date, so treated as passed" : v.toISOString();
+  return v === null || isNaN(new Date(v).getTime()) ? `${JSON.stringify(v)} (unreadable, so treated as passed)` : String(v);
 }
 
 // `classicalPreimage` is a thunk: building the preimage canonicalizes the artifact, and an
@@ -358,7 +379,7 @@ async function checkPqSignature(
 ): Promise<PqCheckResult> {
   if (!pqSig) {
     const pol = pqPolicy("absent", options, attestedAt);
-    return { status: "absent", passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: pol.passed ? "No post-quantum companion on this response" : "Post-quantum companion required from " + String(options?.pqRequiredFrom) + " and absent" };
+    return { status: "absent", passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: pol.passed ? "No post-quantum signature on this response" : "Post-quantum signature required from " + pqCutoffLabel(options) + " and absent" };
   }
   if (!pqKid) {
     const pol = pqPolicy("unverifiable", options, attestedAt);
@@ -390,7 +411,7 @@ async function checkPqSignature(
     const ok = mlDsa.verify(base64ToBytes(pqSig), msg, publicKey);
     const status: PqCheckResult["status"] = ok ? "verified" : "refuted";
     const pol = pqPolicy(status, options, attestedAt);
-    return { status, kid: pqKid, passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: ok ? undefined : "Post-quantum companion does not verify (tampered payload or wrong key)" };
+    return { status, kid: pqKid, passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: ok ? undefined : "Post-quantum signature does not verify (tampered payload or wrong key)" };
   } catch (e) {
     const pol = pqPolicy("refuted", options, attestedAt);
     return { status: "refuted", kid: pqKid, passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: `Post-quantum verification error: ${(e as Error).message}` };
@@ -445,7 +466,7 @@ async function checkPqJwt(
     // distinguishable from an artifact that carries none. The two warrant different action
     // under pqRequiredFrom, so the distinction has to survive into the reason.
     const pol = pqPolicy("absent", options, attestedAt);
-    return { status: "absent", passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: pol.passed ? "No pqJwt was supplied to this call; pass options.pqJwt (a bare token string cannot carry its companion)" : "Post-quantum companion required from " + String(options?.pqRequiredFrom) + " and absent" };
+    return { status: "absent", passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: pol.passed ? "No pqJwt was supplied to this call; pass options.pqJwt (a bare token string cannot carry its post-quantum signature)" : "Post-quantum signature required from " + pqCutoffLabel(options) + " and absent: no pqJwt was supplied to this call; pass options.pqJwt (a bare token string cannot carry its post-quantum signature)" };
   }
   let parts: JwtParts;
   try {
@@ -461,7 +482,7 @@ async function checkPqJwt(
   }
   if (KNOWN_PQ_KIDS.has(pqKid) && pqKid !== "insumer-attest-pq1") {
     const pol = pqPolicy("unverifiable", options, attestedAt);
-    return { status: "unverifiable", kid: pqKid, passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: `pqJwt kid "${pqKid}" does not name an attestation companion (expected insumer-attest-pq1)` };
+    return { status: "unverifiable", kid: pqKid, passed: pol.passed, existedAtIssuance: pol.existedAtIssuance, reason: `pqJwt kid "${pqKid}" is not the attestation post-quantum key (expected insumer-attest-pq1)` };
   }
   const mlDsa = await loadMlDsa();
   if (!mlDsa) {
@@ -694,7 +715,7 @@ function unknownClassicalKidPq(
     ...(pqKid ? { kid: pqKid } : {}),
     passed: pol.passed,
     existedAtIssuance: pol.existedAtIssuance,
-    reason: `Classical kid ${kid === undefined ? "(absent)" : `"${kid}"`} is unknown to this verifier, so the preimage the companion signs cannot be reconstructed`,
+    reason: `Classical kid ${kid === undefined ? "(absent)" : `"${kid}"`} is unknown to this verifier, so the preimage the post-quantum signature signs cannot be reconstructed`,
   };
 }
 
@@ -1193,7 +1214,7 @@ const JWT_NO_COUNTS: CheckResult = { passed: true, reason: "Not applicable: a JW
  * 2. **Condition hashes** — SHA-256 of canonical JSON per the scheme the kid selects
  * 3. **Freshness** — blockTimestamp age vs caller-defined maxAge (optional)
  * 4. **Expiry** — whether the attestation window has elapsed, bounded by the signed attestedAt
- * 5. **Post-quantum companion** — verified / refuted / absent / unverifiable (spec Check 6)
+ * 5. **Post-quantum signature**: verified / refuted / absent / unverifiable (spec Check 6)
  *
  * Plus `counts`: the unsigned passCount / failCount recounted against the signed results (raw
  * attestations only; a JWT carries no counts). Malformed input never throws: it returns
@@ -1363,7 +1384,7 @@ export interface TrustVerifyResult {
     conditionHashes: CheckResult & { failures?: string[] };
     freshness: CheckResult;
     expiry: CheckResult;
-    /** Post-quantum companion (pqKid insumer-trust-pq1), reported as an independent verdict. */
+    /** Post-quantum signature (pqKid insumer-trust-pq1), reported as an independent verdict. */
     pq: PqCheckResult;
   };
 }
@@ -1607,7 +1628,7 @@ function checkTrustExpiry(expiresAt: string, skewMs: number): CheckResult {
  * 3. **Freshness**: profiledAt AND per-dimension on-chain blockTimestamp age vs
  *    caller-defined maxAge (optional)
  * 4. **Expiry**: whether the profile window has elapsed
- * 5. **Post-quantum companion**: verified / refuted / absent / unverifiable (spec Check 6)
+ * 5. **Post-quantum signature**: verified / refuted / absent / unverifiable (spec Check 6)
  *
  * Rejects any object that is not shaped like a trust profile (guards the shared
  * v1 kid). On success, returns the verified profile as `result.trust` — render

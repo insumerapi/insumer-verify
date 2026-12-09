@@ -73,7 +73,7 @@ def test_normal_depth_is_untouched():
 def test_companion_absent_stays_absent_on_a_deep_artifact(saved_jwks, no_network):
     r = verify_attestation(artifact(nest_obj(200), "insumer-attest-v2"), jwks=saved_jwks)
     assert r["checks"]["pq"]["status"] == "absent"
-    assert r["checks"]["pq"]["passed"] is True
+    assert r["checks"]["pq"]["passed"] is False  # required under the default cutoff (2.0.0)
     with_pq = artifact(nest_obj(200), "insumer-attest-v2")
     with_pq["data"]["pqSig"] = "AAAA"
     with_pq["data"]["pqKid"] = "insumer-attest-pq1"

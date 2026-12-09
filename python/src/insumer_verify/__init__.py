@@ -7,7 +7,7 @@
         ...
 
 Five independent verdicts on an attestation (signature, condition hashes,
-freshness, expiry, post-quantum companion), four on a trust profile. The
+freshness, expiry, post-quantum signature), four on a trust profile. The
 Python and JavaScript packages implement the same specification and pass the
 same published test vectors.
 """
@@ -16,6 +16,7 @@ from ._jsjson import MAX_CANONICAL_DEPTH, CanonicalDepthError, canonicalize
 from ._keys import DEFAULT_JWKS_URL, PUBLIC_KEY_JWK
 from .verify import (
     DEFAULT_CLOCK_SKEW_SECONDS,
+    DEFAULT_PQ_REQUIRED_FROM,
     EXPIRY_BINDING_GRACE_MS,
     classical_attest_preimage,
     classical_trust_preimage,
@@ -24,7 +25,7 @@ from .verify import (
     verify_trust_profile,
 )
 
-__version__ = "1.11.2"
+__version__ = "2.0.0"
 
 __all__ = [
     "verify_attestation",
@@ -35,6 +36,7 @@ __all__ = [
     "canonicalize",
     "CanonicalDepthError",
     "DEFAULT_CLOCK_SKEW_SECONDS",
+    "DEFAULT_PQ_REQUIRED_FROM",
     "EXPIRY_BINDING_GRACE_MS",
     "MAX_CANONICAL_DEPTH",
     "DEFAULT_JWKS_URL",

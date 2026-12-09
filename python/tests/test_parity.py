@@ -92,11 +92,30 @@ def test_non_dict_jwks_is_a_type_error_not_a_silent_fallback(v1):
 # ── caller policy ────────────────────────────────────────────────────
 
 
-def test_falsy_cutoffs_are_unset(v1, saved_jwks, no_network):
+def test_falsy_cutoffs_fall_back_to_the_default(v1, saved_jwks, no_network):
+    # JavaScript reads 0 as a date long passed; here it is unset, so the default applies.
+    # Either way the post-quantum signature is required.
     out = verify_attestation(v1, jwks=saved_jwks, pq_required_from=0, pq_activated_at="")
     assert out["checks"]["pq"]["status"] == "absent"
-    assert out["checks"]["pq"]["passed"] is True
+    assert out["checks"]["pq"]["passed"] is False
     assert "existedAtIssuance" not in out["checks"]["pq"]
+
+
+def test_none_cutoff_opts_out(v1, saved_jwks, no_network):
+    out = verify_attestation(v1, jwks=saved_jwks, pq_required_from=None)
+    assert out["checks"]["pq"]["status"] == "absent"
+    assert out["checks"]["pq"]["passed"] is True
+
+
+def test_default_cutoff_is_required_and_named(v1, saved_jwks, no_network):
+    from insumer_verify import DEFAULT_PQ_REQUIRED_FROM
+    assert DEFAULT_PQ_REQUIRED_FROM == "2026-09-01T00:00:00Z"
+    out = verify_attestation(v1, jwks=saved_jwks)
+    assert out["valid"] is False
+    assert out["checks"]["pq"]["passed"] is False
+    assert out["checks"]["pq"]["reason"] == "Post-quantum signature required from 2026-09-01T00:00:00Z and absent"
+    out = verify_attestation(v1, jwks=saved_jwks, mode="evidence")
+    assert out["checks"]["pq"]["passed"] is True
 
 
 def test_unreadable_cutoff_is_an_error_not_a_weaker_policy(v1):
@@ -246,6 +265,8 @@ def test_pqjwt_with_a_numeric_kid_is_unverifiable_not_refuted(vectors, saved_jwk
     out = verify_attestation(jwt, jwks=saved_jwks, pq_jwt=pq)
     assert out["checks"]["pq"]["status"] == "unverifiable"
     assert out["checks"]["pq"]["kid"] == 5
+    assert out["checks"]["pq"]["passed"] is False  # unverifiable fails under the default cutoff
+    out = verify_attestation(jwt, jwks=saved_jwks, pq_jwt=pq, pq_required_from=None)
     assert out["checks"]["pq"]["passed"] is True
 
 

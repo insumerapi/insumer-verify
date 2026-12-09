@@ -16,7 +16,11 @@
  * Run: node test-trust.mjs
  */
 
-import { verifyTrustProfile } from "./build/index.js";
+import { verifyTrustProfile as verifyTrustProfileDefault } from "./build/index.js";
+// These fixtures are signed with a test key and carry no post-quantum signature, so the
+// classical checks are tested with the post-quantum requirement switched off (pqRequiredFrom: null).
+// The default requirement itself is tested in test-pq.mjs.
+const verifyTrustProfile = (input, options) => verifyTrustProfileDefault(input, { pqRequiredFrom: null, ...(options ?? {}) });
 
 const subtle = globalThis.crypto.subtle;
 const V2_TRUST_DOMAIN = "insumer.trust.v2";

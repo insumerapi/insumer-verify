@@ -86,7 +86,7 @@ console.log("\nTest 6b: a WELL-FORMED trust profile nested past the bound return
              summary: { s: 1 }, profiledAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600e3).toISOString() } } });
   let threw = false, r;
   try { r = await verifyTrustProfile(deepTrust(false)); } catch { threw = true; }
-  ok(!threw && r?.checks?.pq?.status === "absent" && r.checks.pq.passed === true, "no companion transmitted: returns, pq is absent (never canonicalized on the companion's behalf)");
+  ok(!threw && r?.checks?.pq?.status === "absent", "no post-quantum signature transmitted: returns, pq is absent (never canonicalized on its behalf)");
   ok(r?.valid === false && /nests deeper|too deeply nested/i.test(r?.checks?.signature?.reason ?? ""), "...and the profile is still refused at the signature");
   threw = false;
   try { r = await verifyTrustProfile(deepTrust(true)); } catch { threw = true; }
@@ -97,7 +97,7 @@ console.log("\nTest 6c: an attestation nested past the bound with NO companion r
 {
   const r = await verifyAttestation(art(nestObj(200), "insumer-attest-v2"));
   ok(r.valid === false && refused(r), "the artifact is refused");
-  ok(r.checks.pq.status === "absent" && r.checks.pq.passed === true, "pq is absent (no companion was transmitted), not unverifiable");
+  ok(r.checks.pq.status === "absent", "pq is absent (no post-quantum signature was transmitted), not unverifiable");
   const withPq = art(nestObj(200), "insumer-attest-v2"); withPq.data.pqSig = "AAAA"; withPq.data.pqKid = "insumer-attest-pq1";
   const r2 = await verifyAttestation(withPq);
   ok(r2.checks.pq.status === "unverifiable" && /too deeply nested/i.test(r2.checks.pq.reason ?? ""), "with a companion transmitted, pq is unverifiable with the depth refusal");

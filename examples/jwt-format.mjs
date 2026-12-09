@@ -69,10 +69,10 @@ console.log(`  iat: ${new Date(claims.iat * 1000).toISOString()}`);
 console.log(`  exp: ${new Date(claims.exp * 1000).toISOString()}`);
 console.log();
 
-// Verify the JWT — insumer-verify auto-detects string input as JWT.
-// Pass pqJwt too: a bare token string cannot carry its post-quantum companion, and without
-// it the companion is reported "absent" — which a pqRequiredFrom policy refuses, on an
-// attestation whose companion would have verified.
+// Verify the JWT: insumer-verify auto-detects string input as JWT.
+// Pass pqJwt too: a bare token string cannot carry its post-quantum signature, and without
+// it the post-quantum signature is reported "absent", which fails valid under the default
+// cutoff (since 2.0.0), on an attestation whose post-quantum signature would have verified.
 const result = await verifyAttestation(jwt, { pqJwt: apiResponse.data.pqJwt });
 
 console.log("JWT verification:", result.valid ? "PASSED" : "FAILED");

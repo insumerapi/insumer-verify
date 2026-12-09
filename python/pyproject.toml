@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "insumer-verify"
-version = "1.11.2"
-description = "Verifier for InsumerAPI condition-based access attestations and wallet trust profiles. ECDSA P-256 and ML-DSA-65 signatures, condition hashes, block freshness, expiry."
+version = "2.0.0"
+description = "Verifier for InsumerAPI condition-based access attestations and wallet trust profiles. ECDSA P-256 and ML-DSA-65 signatures (the post-quantum signature is required by default for live access), condition hashes, block freshness, expiry."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -33,10 +33,10 @@ classifiers = [
   "Topic :: Security :: Cryptography",
   "Typing :: Typed",
 ]
-dependencies = ["cryptography>=41.0"]
+dependencies = ["cryptography>=41.0", "dilithium-py>=1.4"]
 
 [project.optional-dependencies]
-pq = ["dilithium-py>=1.4"]
+pq = []  # kept so that "insumer-verify[pq]" still installs; dilithium-py is a dependency since 2.0.0
 test = ["pytest>=7", "dilithium-py>=1.4"]
 
 [project.urls]
